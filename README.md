@@ -145,3 +145,31 @@ monotonic seq, state coalescing, `LD_PRELOAD` scrubbing and resume-argv
 validation, herdr failure isolation, two concurrent streams mapped by
 hello pane with malformed lines ignored and disconnect release, invalid-hello rejection, and a fake herdr executable recording argv and
 environment.
+
+## NixOS (declarative)
+
+The flake in this repository packages the plugin and the lifecycle
+Freebuff variant (glibc-loader wrapper, so the binary execs on NixOS)
+and provides a NixOS module:
+
+```nix
+# flake.nix inputs
+herdr-freebuff-lifecycle = {
+  url = "github:MBanucu/herdr-plugin-freebuff-lifecycle";
+  inputs.nixpkgs.follows = "nixpkgs";
+};
+
+# configuration.nix
+imports = [ inputs.herdr-freebuff-lifecycle.nixosModules.default ];
+programs.herdr-freebuff-lifecycle = {
+  enable = true;
+  user = "michi"; # whose herdr registry to manage
+};
+```
+
+The module installs both packages from the store and registers the
+plugin with `herdr plugin link <store path>` from a systemd user
+oneshot at login. The launch action then runs the nix-packaged binary
+via `FREEBUFF_LIFECYCLE_BIN` and never touches npm. Setting
+`enable = false` unlinks the plugin at next login; removing the import
+entirely leaves the registration in place (unlink once by hand).

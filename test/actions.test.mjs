@@ -147,3 +147,39 @@ test('launch installs, ensures consumer, splits, and runs with env', async () =>
   assert.deepEqual(started[1], ['pane', 'run', 'w1:p9',
     `FREEBUFF_LIFECYCLE_PANE_ID='w1:p9' exec '${join(stateDir, 'freebuff', 'node_modules', '.bin', 'freebuff')}'`])
 })
+
+test('binary override skips npm install entirely', async () => {
+  let called = false
+  const result = await installFreebuff({
+    env: { FREEBUFF_LIFECYCLE_BIN: '/nix/store/x/bin/freebuff-lifecycle' },
+    run: async () => { called = true; return { status: 0, stdout: '', stderr: '' } },
+    log: () => {},
+  })
+  assert.equal(called, false)
+  assert.equal(result.skipped, true)
+  assert.equal(result.binary, '/nix/store/x/bin/freebuff-lifecycle')
+})
+
+test('launch with binary override runs it without npm or state dir install', async () => {
+  const stateDir = fakeStateDir()
+  const calls = []
+  const run = async (bin, args) => {
+    calls.push([bin, args])
+    if (args[0] === 'pane' && args[1] === 'split') {
+      return { status: 0, stdout: '{"result":{"pane":{"pane_id":"w1:p7"}}}', stderr: '' }
+    }
+    return { status: 0, stdout: '{}', stderr: '' }
+  }
+  const result = await launchFreebuff({
+    env: {
+      HERDR_PLUGIN_STATE_DIR: stateDir, HERDR_BIN_PATH: '/bin/herdr',
+      FREEBUFF_LIFECYCLE_BIN: '/nix/store/x/bin/freebuff-lifecycle',
+    },
+    run, probe: async () => true, log: () => {},
+  })
+  assert.equal(result.binary, '/nix/store/x/bin/freebuff-lifecycle')
+  assert.ok(!calls.some(([bin]) => bin === 'npm'))
+  const started = calls.find(([, args]) => args[1] === 'run')
+  assert.deepEqual(started[1], ['pane', 'run', 'w1:p7',
+    "FREEBUFF_LIFECYCLE_PANE_ID='w1:p7' exec '/nix/store/x/bin/freebuff-lifecycle'"])
+})

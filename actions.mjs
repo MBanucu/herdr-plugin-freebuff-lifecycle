@@ -96,10 +96,23 @@ function defaultRun(bin, args, opts = {}) {
   })
 }
 
+// A preinstalled binary (for example the NixOS module's nix-packaged
+// lifecycle Freebuff, whose glibc-loader wrapper the raw npm binary
+// cannot replace on NixOS) bypasses npm entirely when
+// FREEBUFF_LIFECYCLE_BIN names it.
+export function binaryOverride(env = process.env) {
+  return env.FREEBUFF_LIFECYCLE_BIN || null
+}
+
 export async function installFreebuff(options = {}) {
   const env = options.env ?? process.env
   const run = options.run ?? defaultRun
   const log = options.log ?? ((line) => console.log(line))
+  const override = binaryOverride(env)
+  if (override) {
+    log(`using preinstalled freebuff binary ${override} (FREEBUFF_LIFECYCLE_BIN), npm install skipped`)
+    return { prefix: null, version: null, skipped: true, binary: override }
+  }
   const prefix = installPrefix(env)
   const spec = installSpec(env)
   const wanted = env.FREEBUFF_LIFECYCLE_TARBALL
@@ -186,8 +199,8 @@ export async function launchFreebuff(options = {}) {
   const log = options.log ?? ((line) => console.log(line))
   const herdr = options.herdrBin ?? env.HERDR_BIN_PATH ?? 'herdr'
 
-  const { prefix } = await installFreebuff({ ...options, env, run, log })
-  const binary = installedBinary(prefix, options.readFile)
+  const installed = await installFreebuff({ ...options, env, run, log })
+  const binary = installed.binary ?? installedBinary(installed.prefix, options.readFile)
   const { socketPath } = await ensureConsumer({ ...options, env, run, log })
 
   const splitArgs = ['pane', 'split', '--direction', 'right', '--focus',
