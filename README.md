@@ -12,7 +12,7 @@ code ships in Freebuff.
 Freebuff (emitter + NDJSON socket sink, zero herdr code)
   │  Unix socket, one JSON line per event
   ▼
-consumer.mjs (this plugin, runs as a plugin pane process)
+consumer.mjs (this plugin, runs detached in the background, no pane)
   │  herdr CLI via HERDR_BIN_PATH, argv arrays, LD_PRELOAD scrubbed
   ▼
 herdr server (report-agent / report-agent-session / report-turn-event /
@@ -76,7 +76,8 @@ mbanucu.freebuff-lifecycle.launch-freebuff`). That single action:
    (version pinned in `actions.mjs`, currently `0.2.39-lifecycle.5`) into a
    plugin-owned npm prefix under `$HERDR_PLUGIN_STATE_DIR/freebuff` — never
    into the global npm state; idempotent when already present;
-2. opens the consumer pane if its socket is not already accepting;
+2. starts the consumer detached in the background if its socket is not
+   already accepting (pidfile and log in the plugin state dir, see below);
 3. splits a new pane and starts the installed binary there with
    `FREEBUFF_LIFECYCLE_SOCKET` and `FREEBUFF_LIFECYCLE_PANE_ID` already set.
 
@@ -88,9 +89,34 @@ For local development, link a checkout instead:
 `herdr plugin link /path/to/herdr-plugin-freebuff-lifecycle`.
 
 Manual wiring remains possible: open the consumer pane
-(`herdr plugin pane open --plugin mbanucu.freebuff-lifecycle --entrypoint consumer`)
-and start Freebuff with
+(`herdr plugin pane open --plugin mbanucu.freebuff-lifecycle --entrypoint consumer`,
+kept as a fallback; nothing opens it automatically) and start Freebuff with
 `FREEBUFF_LIFECYCLE_SOCKET=<socket path> FREEBUFF_LIFECYCLE_PANE_ID=$HERDR_PANE_ID freebuff`.
+
+## Detached consumer
+
+The consumer does not need a pane. Whenever the plain `freebuff` command
+or the launch action finds the lifecycle socket not accepting, it spawns
+`consumer.mjs` detached (`detached: true`, unref'd), inheriting
+`HERDR_SOCKET_PATH` / `HERDR_BIN_PATH` when present and falling back to
+`herdr` on PATH with its default socket otherwise. A spawn lock in the
+state dir keeps concurrent starts from double-spawning; a stale socket
+file, a dead pidfile, and a live-but-not-accepting consumer are detected
+and replaced (a reused pid is never killed).
+
+Inspect or stop it via the plugin state dir
+(`$HERDR_PLUGIN_STATE_DIR`, conventionally
+`~/.local/state/herdr/plugins/mbanucu.freebuff-lifecycle/`):
+
+```bash
+cat ~/.local/state/herdr/plugins/mbanucu.freebuff-lifecycle/consumer.pid
+tail ~/.local/state/herdr/plugins/mbanucu.freebuff-lifecycle/consumer.log
+kill $(cat ~/.local/state/herdr/plugins/mbanucu.freebuff-lifecycle/consumer.pid)
+```
+
+The next `freebuff` start respawns it. Already-running Freebuff sessions
+do not reconnect, so stopping the consumer stops their reporting until
+they are restarted.
 
 ## Limits
 
@@ -99,17 +125,16 @@ and start Freebuff with
   freebuff` still needs the upstream identity entry or Michael's herdr fork.
   The plugin reports state for a pane; it does not create the identity.
 - **Startup hooks are one-shot, not supervised daemons.** The consumer
-  therefore runs as a plugin pane process (visible, closable) rather than a
-  `[[startup]]` hook. If the pane is closed, reporting stops until reopened;
-  a managed background process is the alternative, with its own lifecycle
-  bookkeeping.
+  therefore runs as a detached background process spawned on demand (see
+  above), not as a `[[startup]]` hook and not in a pane. It is invisible
+  except for its pidfile/log; if it dies, the next `freebuff` start
+  respawns it, but already-running sessions do not reconnect.
 - **Install friction, mostly removed.** The launch action installs the
   matching Freebuff variant into a plugin-owned prefix, starts the consumer,
   and wires the environment, so the remaining manual steps are installing
   the plugin and invoking one action. The in-process adapter still needs
   none of this: it activates from `HERDR_ENV`, `HERDR_BIN_PATH`, and
-  `HERDR_PANE_ID` alone. The consumer pane is visible and closable; closing
-  it stops reporting until the next launch.
+  `HERDR_PANE_ID` alone.
 - **Pane mapping is explicit.** The hello must carry the correct pane
   id; a wrong id reports state onto the wrong pane. The in-process adapter
   cannot get this wrong.
@@ -140,7 +165,7 @@ the right prototype for proving the contract.
 npm test
 ```
 
-Eighteen tests (consumer mapping plus install/launch actions with fakes): full event-to-argv mapping, duplicate suppression with
+Twenty-eight tests (consumer mapping plus install/launch/exec actions with fakes, including detached-consumer spawn, stale socket/pidfile handling, the spawn lock, and a real detached spawn): full event-to-argv mapping, duplicate suppression with
 monotonic seq, state coalescing, `LD_PRELOAD` scrubbing and resume-argv
 validation, herdr failure isolation, two concurrent streams mapped by
 hello pane with malformed lines ignored and disconnect release, invalid-hello rejection, and a fake herdr executable recording argv and

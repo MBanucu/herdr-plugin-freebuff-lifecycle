@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -105,18 +105,132 @@ test('ensureConsumer does nothing when the socket already accepts', async () => 
   assert.equal(called, false)
 })
 
-test('ensureConsumer opens the consumer pane and waits for the socket', async () => {
-  const calls = []
+test('ensureConsumer spawns the consumer detached, never a pane', async () => {
+  const stateDir = fakeStateDir()
+  const socketPath = join(stateDir, 'lifecycle.sock')
+  const spawns = []
   let probes = 0
   const result = await ensureConsumer({
-    env: { HERDR_BIN_PATH: '/bin/herdr' }, socketPath: '/tmp/x.sock',
+    env: {
+      HERDR_PLUGIN_STATE_DIR: stateDir, HERDR_BIN_PATH: '/bin/herdr',
+      HERDR_SOCKET_PATH: '/tmp/herdr.sock', HERDR_PANE_ID: 'w1:p1', LD_PRELOAD: '/x.so',
+    },
+    socketPath,
     probe: async () => ++probes >= 3,
-    run: async (bin, args) => { calls.push([bin, args]); return { status: 0, stdout: '{}', stderr: '' } },
+    spawnDetached: (opts) => { spawns.push(opts); return { pid: 4242 } },
+    run: async () => { throw new Error('must not open a consumer pane') },
     sleep: async () => {}, log: () => {},
   })
   assert.equal(result.started, true)
-  assert.deepEqual(calls, [['/bin/herdr',
-    ['plugin', 'pane', 'open', '--plugin', 'mbanucu.freebuff-lifecycle', '--entrypoint', 'consumer']]])
+  assert.equal(result.detached, true)
+  assert.equal(result.pid, 4242)
+  assert.equal(spawns.length, 1)
+  assert.ok(spawns[0].consumerPath.endsWith('consumer.mjs'))
+  assert.equal(spawns[0].socketPath, socketPath)
+  assert.equal(spawns[0].logPath, join(stateDir, 'consumer.log'))
+  assert.equal(spawns[0].env.HERDR_BIN_PATH, '/bin/herdr')
+  assert.equal(spawns[0].env.HERDR_SOCKET_PATH, '/tmp/herdr.sock')
+  assert.equal(spawns[0].env.HERDR_PLUGIN_STATE_DIR, stateDir)
+  assert.equal(spawns[0].env.HERDR_PANE_ID, undefined)
+  assert.equal(spawns[0].env.LD_PRELOAD, undefined)
+  assert.equal(readFileSync(join(stateDir, 'consumer.pid'), 'utf8'), '4242\n')
+  assert.equal(existsSync(join(stateDir, 'consumer.spawn.lock')), false)
+})
+
+test('ensureConsumer defaults herdr bin and clears stale socket + pidfile', async () => {
+  const stateDir = fakeStateDir()
+  const socketPath = join(stateDir, 'lifecycle.sock')
+  writeFileSync(socketPath, 'stale')
+  writeFileSync(join(stateDir, 'consumer.pid'), '999999\n')
+  const spawns = []
+  let probes = 0
+  const result = await ensureConsumer({
+    env: { HERDR_PLUGIN_STATE_DIR: stateDir },
+    socketPath,
+    probe: async () => ++probes >= 3,
+    processAlive: () => false,
+    spawnDetached: (opts) => { spawns.push(opts); return { pid: 777 } },
+    sleep: async () => {}, log: () => {},
+  })
+  assert.equal(result.pid, 777)
+  assert.equal(spawns[0].env.HERDR_BIN_PATH, 'herdr')
+  assert.equal(existsSync(socketPath), false) // stale file removed before spawn
+  assert.equal(readFileSync(join(stateDir, 'consumer.pid'), 'utf8'), '777\n')
+})
+
+test('ensureConsumer replaces a live consumer that does not accept', async () => {
+  const stateDir = fakeStateDir()
+  const socketPath = join(stateDir, 'lifecycle.sock')
+  writeFileSync(join(stateDir, 'consumer.pid'), '4242\n')
+  const kills = []
+  let probes = 0
+  const result = await ensureConsumer({
+    env: { HERDR_PLUGIN_STATE_DIR: stateDir },
+    socketPath,
+    // initial + grace + in-lock probes fail, post-spawn probe succeeds
+    probe: async () => ++probes >= 4,
+    startupGraceMs: 0,
+    processAlive: (pid) => pid === 4242 ? kills.length === 0 : false,
+    isConsumerProcess: () => true,
+    kill: (pid, signal) => kills.push([pid, signal]),
+    spawnDetached: () => ({ pid: 888 }),
+    sleep: async () => {}, log: () => {},
+  })
+  assert.deepEqual(kills, [[4242, 'SIGTERM']])
+  assert.equal(result.pid, 888)
+})
+
+test('ensureConsumer does not kill a reused pid from a stale pidfile', async () => {
+  const stateDir = fakeStateDir()
+  writeFileSync(join(stateDir, 'consumer.pid'), '4242\n')
+  let probes = 0
+  const result = await ensureConsumer({
+    env: { HERDR_PLUGIN_STATE_DIR: stateDir },
+    socketPath: join(stateDir, 'lifecycle.sock'),
+    probe: async () => ++probes >= 3,
+    processAlive: () => true,
+    isConsumerProcess: () => false,
+    kill: () => { throw new Error('must not kill a reused pid') },
+    spawnDetached: () => ({ pid: 999 }),
+    sleep: async () => {}, log: () => {},
+  })
+  assert.equal(result.pid, 999)
+})
+
+test('ensureConsumer spawn lock prevents double spawn', async () => {
+  const stateDir = fakeStateDir()
+  mkdirSync(join(stateDir, 'consumer.spawn.lock'))
+  let probes = 0
+  const result = await ensureConsumer({
+    env: { HERDR_PLUGIN_STATE_DIR: stateDir },
+    socketPath: join(stateDir, 'lifecycle.sock'),
+    probe: async () => ++probes >= 2, // winner's socket appears
+    spawnDetached: () => { throw new Error('must not double-spawn') },
+    sleep: async () => {}, log: () => {},
+  })
+  assert.equal(result.started, false)
+})
+
+test('ensureConsumer really spawns a detached consumer that listens', async () => {
+  const stateDir = fakeStateDir()
+  const socketPath = join(stateDir, 'lifecycle.sock')
+  const result = await ensureConsumer({
+    env: { HERDR_PLUGIN_STATE_DIR: stateDir, HERDR_BIN_PATH: '/bin/true' },
+    socketPath, log: () => {},
+  })
+  try {
+    assert.equal(result.started, true)
+    assert.ok(result.pid > 0)
+    assert.equal(readFileSync(join(stateDir, 'consumer.pid'), 'utf8'), `${result.pid}\n`)
+    assert.ok(existsSync(join(stateDir, 'consumer.log')))
+    const again = await ensureConsumer({
+      env: { HERDR_PLUGIN_STATE_DIR: stateDir, HERDR_BIN_PATH: '/bin/true' },
+      socketPath, log: () => {},
+    })
+    assert.equal(again.started, false) // reuses the detached consumer
+  } finally {
+    process.kill(result.pid, 'SIGTERM')
+  }
 })
 
 test('launch command wires pane identity and execs the binary', () => {

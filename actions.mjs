@@ -3,14 +3,18 @@
 // install-freebuff installs the matching Freebuff variant
 // (@mbanucu/freebuff-lifecycle) into a plugin-owned npm prefix under
 // HERDR_PLUGIN_STATE_DIR, never into the user's global npm state.
-// launch-freebuff makes sure the consumer pane is running, opens a new
-// pane, and starts the installed binary there with the lifecycle socket
-// and pane identity already wired, so no manual environment setup remains.
+// launch-freebuff makes sure the consumer is running (detached, no pane),
+// opens a new pane, and starts the installed binary there with the
+// lifecycle socket and pane identity already wired, so no manual
+// environment setup remains.
 
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import {
+  closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync,
+  writeFileSync,
+} from 'node:fs'
 import { connect } from 'node:net'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defaultSocketPath } from './consumer.mjs'
 
@@ -147,29 +151,194 @@ export function socketAccepting(socketPath, connectFn = connect) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+export function consumerPidPath(stateDir) {
+  return join(stateDir, 'consumer.pid')
+}
+
+export function consumerLogPath(stateDir) {
+  return join(stateDir, 'consumer.log')
+}
+
+function readPid(pidPath) {
+  try {
+    const pid = Number.parseInt(readFileSync(pidPath, 'utf8').trim(), 10)
+    return Number.isInteger(pid) && pid > 0 ? pid : null
+  } catch {
+    return null
+  }
+}
+
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+
+// Guard against pid reuse before killing anything: on Linux the recorded
+// pid must actually be a consumer.mjs process. Without /proc (macOS) we
+// cannot check, so trust the pidfile.
+function isConsumerProcess(pid) {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('consumer.mjs')
+  } catch {
+    return !existsSync('/proc')
+  }
+}
+
+// Environment for the detached consumer. HERDR_SOCKET_PATH / HERDR_BIN_PATH
+// are inherited when present (plain `freebuff` in a pane has them); without
+// them the herdr CLI falls back to PATH and its default socket. The pane id
+// of whoever happened to start the consumer must not leak into it: the
+// consumer reports for the pane each hello names, not its own.
+export function consumerEnv(env, stateDir) {
+  const out = {
+    ...env,
+    HERDR_PLUGIN_STATE_DIR: stateDir,
+    HERDR_BIN_PATH: env.HERDR_BIN_PATH ?? 'herdr',
+  }
+  delete out.HERDR_PANE_ID
+  delete out.LD_PRELOAD
+  return out
+}
+
+function defaultSpawnDetached({ nodeBin, consumerPath, socketPath, logPath, env }) {
+  const logFd = openSync(logPath, 'a')
+  try {
+    const child = spawn(nodeBin, [consumerPath, socketPath], {
+      detached: true,
+      stdio: ['ignore', logFd, logFd],
+      env,
+    })
+    child.unref()
+    return child
+  } finally {
+    closeSync(logFd)
+  }
+}
+
+async function waitForSocket(probe, socketPath, timeoutMs, sleepFn) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (await probe(socketPath)) return true
+    if (Date.now() >= deadline) return false
+    await sleepFn(100)
+  }
+}
+
+// Make sure a consumer is listening, spawning it detached (no pane) when
+// it is not. The manifest consumer pane / start-consumer action remain as
+// a manual fallback; nothing opens them automatically anymore. Inspect or
+// stop the detached consumer via consumer.pid / consumer.log in the state
+// dir: `kill $(cat <state dir>/consumer.pid)`, `tail <state dir>/consumer.log`.
+// A later `freebuff` start respawns it.
 export async function ensureConsumer(options = {}) {
   const env = options.env ?? process.env
-  const run = options.run ?? defaultRun
   const log = options.log ?? ((line) => console.log(line))
   const socketPath = options.socketPath ?? defaultSocketPath(env)
   const probe = options.probe ?? ((path) => socketAccepting(path))
+  const sleepFn = options.sleep ?? sleep
+  const timeoutMs = options.timeoutMs ?? 10000
   if (await probe(socketPath)) {
     log(`consumer already listening on ${socketPath}`)
     return { socketPath, started: false }
   }
-  const herdr = options.herdrBin ?? env.HERDR_BIN_PATH ?? 'herdr'
-  log('starting consumer pane')
-  const result = await run(herdr,
-    ['plugin', 'pane', 'open', '--plugin', PLUGIN_ID, '--entrypoint', 'consumer'], { env })
-  if (result.status !== 0) {
-    throw new Error(`opening consumer pane failed (exit ${result.status}): ${(result.stderr || result.stdout).trim()}`)
+  let stateDir = options.stateDir
+  if (!stateDir) {
+    try {
+      stateDir = pluginStateDir(env)
+    } catch {
+      stateDir = dirname(socketPath)
+    }
   }
-  const deadline = Date.now() + (options.timeoutMs ?? 10000)
-  while (Date.now() < deadline) {
-    if (await probe(socketPath)) return { socketPath, started: true }
-    await (options.sleep ?? sleep)(100)
+  mkdirSync(stateDir, { recursive: true })
+  const pidPath = consumerPidPath(stateDir)
+  const logPath = consumerLogPath(stateDir)
+  const alive = options.processAlive ?? processAlive
+  const isConsumer = options.isConsumerProcess ?? isConsumerProcess
+  const kill = options.kill ?? ((pid, signal) => process.kill(pid, signal))
+
+  // A recorded consumer that is alive but whose socket does not accept is
+  // either still starting (give it a grace period) or wedged / orphaned
+  // from its socket (replace it). A pidfile naming a dead or reused pid
+  // is simply stale.
+  const existingPid = readPid(pidPath)
+  if (existingPid && alive(existingPid) && isConsumer(existingPid)) {
+    if (await waitForSocket(probe, socketPath, options.startupGraceMs ?? 2000, sleepFn)) {
+      log(`consumer already listening on ${socketPath} (pid ${existingPid})`)
+      return { socketPath, started: false, pid: existingPid }
+    }
+    log(`consumer pid ${existingPid} is alive but not accepting on ${socketPath}; replacing it`)
+    try { kill(existingPid, 'SIGTERM') } catch { /* already gone */ }
+    await sleepFn(200)
+    if (alive(existingPid)) {
+      try { kill(existingPid, 'SIGKILL') } catch { /* already gone */ }
+    }
   }
-  throw new Error(`consumer did not start listening on ${socketPath} within ${options.timeoutMs ?? 10000} ms`)
+  rmSync(pidPath, { force: true })
+
+  // Spawn lock: mkdir is atomic, so concurrent `freebuff` starts cannot
+  // both spawn a consumer (the second would unlink the first's socket).
+  // Whoever loses the race waits for the winner's socket instead.
+  const lockDir = join(stateDir, 'consumer.spawn.lock')
+  let locked = false
+  for (let attempt = 0; attempt < 2 && !locked; attempt++) {
+    try {
+      mkdirSync(lockDir)
+      locked = true
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+      if (await waitForSocket(probe, socketPath, timeoutMs, sleepFn)) {
+        log(`consumer already listening on ${socketPath}`)
+        return { socketPath, started: false }
+      }
+      // No socket appeared: the lock is stale if it outlived the timeout.
+      let stale = false
+      try {
+        stale = Date.now() - statSync(lockDir).mtimeMs > timeoutMs
+      } catch {
+        stale = true
+      }
+      if (!stale) break
+      rmSync(lockDir, { recursive: true, force: true })
+    }
+  }
+  if (!locked) {
+    throw new Error(
+      `another consumer spawn seems in progress (lock ${lockDir}) but ${socketPath} is not accepting`)
+  }
+  try {
+    if (await probe(socketPath)) {
+      log(`consumer already listening on ${socketPath}`)
+      return { socketPath, started: false }
+    }
+    rmSync(socketPath, { force: true }) // stale socket file, nobody accepts
+    const spawnDetached = options.spawnDetached ?? defaultSpawnDetached
+    const child = spawnDetached({
+      nodeBin: options.nodeBin ?? process.execPath,
+      consumerPath: options.consumerPath
+        ?? join(dirname(fileURLToPath(import.meta.url)), 'consumer.mjs'),
+      socketPath,
+      logPath,
+      env: consumerEnv(env, stateDir),
+    })
+    const pid = child?.pid ?? null
+    if (pid) writeFileSync(pidPath, `${pid}\n`)
+    log(`starting detached consumer (pid ${pid ?? 'unknown'}, log ${logPath})`)
+    if (await waitForSocket(probe, socketPath, timeoutMs, sleepFn)) {
+      return { socketPath, started: true, pid, detached: true, pidPath, logPath }
+    }
+    if (pid) {
+      try { kill(pid, 'SIGTERM') } catch { /* already gone */ }
+      rmSync(pidPath, { force: true })
+    }
+    throw new Error(
+      `consumer did not start listening on ${socketPath} within ${timeoutMs} ms (see ${logPath})`)
+  } finally {
+    rmSync(lockDir, { recursive: true, force: true })
+  }
 }
 
 export function shellQuote(value) {
