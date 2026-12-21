@@ -20,9 +20,10 @@ herdr server (report-agent / report-agent-session / report-turn-event /
 ```
 
 - `herdr-plugin.toml` declares a `consumer` pane entrypoint (split
-  placement) and a `start-consumer` action, both running
-  `node consumer.mjs`. Manifest schema follows herdr plugin v1 exactly
-  (id/name/version/min_herdr_version/platforms, `[[panes]]`, `[[actions]]`).
+  placement), a `start-consumer` action, and `install-freebuff` /
+  `launch-freebuff` actions (`actions.mjs`). Manifest schema follows herdr
+  plugin v1 exactly (id/name/version/min_herdr_version/platforms,
+  `[[panes]]`, `[[actions]]`).
 - `consumer.mjs` listens on a Unix socket: `$FREEBUFF_LIFECYCLE_SOCKET`,
   else `$HERDR_PLUGIN_STATE_DIR/lifecycle.sock`, else `./lifecycle.sock`.
   A socket path may also be passed as the first argument.
@@ -65,17 +66,31 @@ is dropped. The herdr binary comes from the consumer's own
 
 ```bash
 herdr plugin install MBanucu/herdr-plugin-freebuff-lifecycle
-herdr plugin pane open --plugin mbanucu.freebuff-lifecycle --entrypoint consumer
 ```
+
+Then invoke the **Launch Freebuff (lifecycle variant)** action from the
+action palette (or `herdr plugin action invoke
+mbanucu.freebuff-lifecycle.launch-freebuff`). That single action:
+
+1. installs the matching Freebuff variant `@mbanucu/freebuff-lifecycle`
+   (version pinned in `actions.mjs`, currently `0.2.39-lifecycle.1`) into a
+   plugin-owned npm prefix under `$HERDR_PLUGIN_STATE_DIR/freebuff` — never
+   into the global npm state; idempotent when already present;
+2. opens the consumer pane if its socket is not already accepting;
+3. splits a new pane and starts the installed binary there with
+   `FREEBUFF_LIFECYCLE_SOCKET` and `FREEBUFF_LIFECYCLE_PANE_ID` already set.
+
+The **Install Freebuff** action performs only step 1. Overrides for testing:
+`FREEBUFF_LIFECYCLE_VERSION` selects another published version,
+`FREEBUFF_LIFECYCLE_TARBALL` installs from a local tarball instead.
 
 For local development, link a checkout instead:
 `herdr plugin link /path/to/herdr-plugin-freebuff-lifecycle`.
 
-Then point Freebuff's lifecycle socket sink at the socket path the consumer
-prints (under the plugin state dir), for example
-`FREEBUFF_LIFECYCLE_SOCKET=<socket path> FREEBUFF_LIFECYCLE_PANE_ID=$HERDR_PANE_ID freebuff`
-using the slim lifecycle interface branch
-(`prototype/lifecycle-slim-interface` on MBanucu/freebuff).
+Manual wiring remains possible: open the consumer pane
+(`herdr plugin pane open --plugin mbanucu.freebuff-lifecycle --entrypoint consumer`)
+and start Freebuff with
+`FREEBUFF_LIFECYCLE_SOCKET=<socket path> FREEBUFF_LIFECYCLE_PANE_ID=$HERDR_PANE_ID freebuff`.
 
 ## Limits
 
@@ -88,10 +103,13 @@ using the slim lifecycle interface branch
   `[[startup]]` hook. If the pane is closed, reporting stops until reopened;
   a managed background process is the alternative, with its own lifecycle
   bookkeeping.
-- **Install friction.** The user must install/link the plugin and open the
-  consumer pane, and Freebuff must be configured with the socket path. The
-  in-process adapter needs none of this: it activates from `HERDR_ENV`,
-  `HERDR_BIN_PATH`, and `HERDR_PANE_ID` alone.
+- **Install friction, mostly removed.** The launch action installs the
+  matching Freebuff variant into a plugin-owned prefix, starts the consumer,
+  and wires the environment, so the remaining manual steps are installing
+  the plugin and invoking one action. The in-process adapter still needs
+  none of this: it activates from `HERDR_ENV`, `HERDR_BIN_PATH`, and
+  `HERDR_PANE_ID` alone. The consumer pane is visible and closable; closing
+  it stops reporting until the next launch.
 - **Pane mapping is explicit.** The hello must carry the correct pane
   id; a wrong id reports state onto the wrong pane. The in-process adapter
   cannot get this wrong.
@@ -103,7 +121,7 @@ using the slim lifecycle interface branch
 | | In-process adapter | This plugin |
 | --- | --- | --- |
 | herdr code in Freebuff binary | one isolated module | none |
-| Activation | automatic from env | install/link + open pane + socket config |
+| Activation | automatic from env | install plugin + one launch action |
 | Pane identity | from environment, cannot mismatch | hello context, must be correct |
 | Turn ids / seq / resume argv | preserved | preserved |
 | Exact `prompt --wait` | yes | yes |
@@ -119,10 +137,10 @@ the right prototype for proving the contract.
 ## Tests
 
 ```bash
-node --test test/consumer.test.mjs
+npm test
 ```
 
-Eight tests: full event-to-argv mapping, duplicate suppression with
+Eighteen tests (consumer mapping plus install/launch actions with fakes): full event-to-argv mapping, duplicate suppression with
 monotonic seq, state coalescing, `LD_PRELOAD` scrubbing and resume-argv
 validation, herdr failure isolation, two concurrent streams mapped by
 hello pane with malformed lines ignored and disconnect release, invalid-hello rejection, and a fake herdr executable recording argv and
