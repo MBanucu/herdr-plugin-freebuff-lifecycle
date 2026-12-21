@@ -73,7 +73,7 @@ action palette (or `herdr plugin action invoke
 mbanucu.freebuff-lifecycle.launch-freebuff`). That single action:
 
 1. installs the matching Freebuff variant `@mbanucu/freebuff-lifecycle`
-   (version pinned in `actions.mjs`, currently `0.2.39-lifecycle.3`) into a
+   (version pinned in `actions.mjs`, currently `0.2.39-lifecycle.4`) into a
    plugin-owned npm prefix under `$HERDR_PLUGIN_STATE_DIR/freebuff` — never
    into the global npm state; idempotent when already present;
 2. opens the consumer pane if its socket is not already accepting;
