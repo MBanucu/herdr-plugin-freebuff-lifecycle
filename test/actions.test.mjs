@@ -6,7 +6,9 @@ import test from 'node:test'
 import {
   FREEBUFF_PACKAGE,
   FREEBUFF_VERSION,
+  consumerSocketPath,
   ensureConsumer,
+  execFreebuff,
   installFreebuff,
   installPrefix,
   installSpec,
@@ -182,4 +184,46 @@ test('launch with binary override runs it without npm or state dir install', asy
   const started = calls.find(([, args]) => args[1] === 'run')
   assert.deepEqual(started[1], ['pane', 'run', 'w1:p7',
     "FREEBUFF_LIFECYCLE_PANE_ID='w1:p7' exec '/nix/store/x/bin/freebuff-lifecycle'"])
+})
+
+test('consumer socket path follows herdr state conventions', () => {
+  assert.equal(consumerSocketPath({ HERDR_PLUGIN_STATE_DIR: '/state' }),
+    join('/state', 'lifecycle.sock'))
+  assert.equal(consumerSocketPath({ XDG_STATE_HOME: '/xdg' }),
+    join('/xdg', 'herdr', 'plugins', 'mbanucu.freebuff-lifecycle', 'lifecycle.sock'))
+  assert.equal(consumerSocketPath({ HOME: '/home/michi' }),
+    '/home/michi/.local/state/herdr/plugins/mbanucu.freebuff-lifecycle/lifecycle.sock')
+  assert.equal(consumerSocketPath({ FREEBUFF_LIFECYCLE_SOCKET: '/tmp/s.sock', HOME: '/h' }),
+    '/tmp/s.sock')
+})
+
+test('exec outside herdr is a plain passthrough with args', async () => {
+  const calls = []
+  const code = await execFreebuff(['--version'], {
+    env: { HOME: '/home/michi', FREEBUFF_LIFECYCLE_BIN: '/nix/bin/freebuff-lifecycle' },
+    spawn: async (bin, args, env) => { calls.push([bin, args, env]); return 0 },
+    probe: async () => { throw new Error('must not probe outside herdr') },
+  })
+  assert.equal(code, 0)
+  assert.equal(calls[0][0], '/nix/bin/freebuff-lifecycle')
+  assert.deepEqual(calls[0][1], ['--version'])
+  assert.equal(calls[0][2].FREEBUFF_LIFECYCLE_SOCKET, undefined)
+})
+
+test('exec inside a herdr pane ensures consumer and wires socket + pane id', async () => {
+  const calls = []
+  const code = await execFreebuff(['--continue', 'abc'], {
+    env: {
+      HOME: '/home/michi', HERDR_PANE_ID: 'w4:p9', HERDR_BIN_PATH: '/bin/herdr',
+      FREEBUFF_LIFECYCLE_BIN: '/nix/bin/freebuff-lifecycle',
+    },
+    probe: async () => true,
+    run: async () => { throw new Error('consumer already up; must not open pane') },
+    spawn: async (bin, args, env) => { calls.push([bin, args, env]); return 3 },
+  })
+  assert.equal(code, 3)
+  assert.deepEqual(calls[0][1], ['--continue', 'abc'])
+  assert.equal(calls[0][2].FREEBUFF_LIFECYCLE_SOCKET,
+    '/home/michi/.local/state/herdr/plugins/mbanucu.freebuff-lifecycle/lifecycle.sock')
+  assert.equal(calls[0][2].FREEBUFF_LIFECYCLE_PANE_ID, 'w4:p9')
 })

@@ -36,6 +36,18 @@ stdenvNoCC.mkDerivation {
     EOF
     chmod +x $out/run-consumer.sh $out/run-actions.sh
 
+    # Plain `freebuff` command for the system profile: runs the lifecycle
+    # binary in the current pane, ensuring the consumer and wiring socket
+    # + pane identity when inside herdr, plain passthrough outside. The
+    # binary is referenced by store path, so no recursion through PATH.
+    mkdir -p $out/bin
+    cat > $out/bin/freebuff <<EOF
+    #!/bin/sh
+    export FREEBUFF_LIFECYCLE_BIN="\''${FREEBUFF_LIFECYCLE_BIN:-${lib.getExe freebuffLifecycle}}"
+    exec ${lib.getExe nodejs} "$out/actions.mjs" exec -- "\$@"
+    EOF
+    chmod +x $out/bin/freebuff
+
     substituteInPlace $out/herdr-plugin.toml \
       --replace-fail 'command = ["node", "consumer.mjs"]' 'command = ["./run-consumer.sh"]' \
       --replace-fail 'command = ["node", "actions.mjs", "install"]' 'command = ["./run-actions.sh", "install"]' \

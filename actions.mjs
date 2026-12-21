@@ -7,7 +7,7 @@
 // pane, and starts the installed binary there with the lifecycle socket
 // and pane identity already wired, so no manual environment setup remains.
 
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { join } from 'node:path'
@@ -223,16 +223,75 @@ export async function launchFreebuff(options = {}) {
   return { paneId, socketPath, binary }
 }
 
+// Where herdr puts this plugin's state when HERDR_PLUGIN_STATE_DIR is not
+// injected (plain shell in a pane, outside plugin actions): the XDG state
+// convention herdr follows, $XDG_STATE_HOME/herdr/plugins/<plugin id>.
+export function pluginStateDir(env = process.env) {
+  if (env.HERDR_PLUGIN_STATE_DIR) return env.HERDR_PLUGIN_STATE_DIR
+  const stateHome = env.XDG_STATE_HOME
+    || (env.HOME ? join(env.HOME, '.local', 'state') : null)
+  if (!stateHome) throw new Error('neither HERDR_PLUGIN_STATE_DIR, XDG_STATE_HOME nor HOME is set')
+  return join(stateHome, 'herdr', 'plugins', PLUGIN_ID)
+}
+
+export function consumerSocketPath(env = process.env) {
+  return env.FREEBUFF_LIFECYCLE_SOCKET ?? join(pluginStateDir(env), 'lifecycle.sock')
+}
+
+function defaultSpawn(bin, args, env) {
+  return new Promise((resolve) => {
+    const child = spawn(bin, args, { env, stdio: 'inherit' })
+    const forward = (signal) => () => child.kill(signal)
+    const handlers = ['SIGINT', 'SIGTERM', 'SIGHUP'].map((signal) => {
+      const handler = forward(signal)
+      process.on(signal, handler)
+      return [signal, handler]
+    })
+    child.on('error', (error) => {
+      for (const [signal, handler] of handlers) process.off(signal, handler)
+      console.error(`${bin}: ${error.message}`)
+      resolve(1)
+    })
+    child.on('exit', (code, signal) => {
+      for (const [sig, handler] of handlers) process.off(sig, handler)
+      resolve(code ?? (signal ? 128 + 1 : 1))
+    })
+  })
+}
+
+// Plain `freebuff` command: run the lifecycle binary in the current pane.
+// Inside herdr (HERDR_PANE_ID set) the consumer is ensured first and the
+// socket + pane identity are wired into the child environment, giving the
+// same reporting as the launch action without splitting a new pane.
+// Outside herdr it is a strict passthrough: exec the binary with args.
+export async function execFreebuff(args = [], options = {}) {
+  const env = options.env ?? process.env
+  const log = options.log ?? (() => {})
+  const binary = binaryOverride(env)
+    ?? installedBinary(join(pluginStateDir(env), 'freebuff'), options.readFile)
+  const childEnv = { ...env }
+  if (env.HERDR_PANE_ID) {
+    const socketPath = consumerSocketPath(env)
+    await ensureConsumer({ ...options, env, log, socketPath })
+    childEnv.FREEBUFF_LIFECYCLE_SOCKET = socketPath
+    childEnv.FREEBUFF_LIFECYCLE_PANE_ID = env.HERDR_PANE_ID
+  }
+  return (options.spawn ?? defaultSpawn)(binary, args, childEnv)
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const action = process.argv[2]
-  const main = action === 'install' ? installFreebuff
-    : action === 'launch' ? launchFreebuff
-    : null
-  if (!main) {
-    console.error('usage: node actions.mjs install|launch')
+  const run = action === 'install' ? () => installFreebuff()
+    : action === 'launch' ? () => launchFreebuff()
+    : action === 'exec'
+      ? () => execFreebuff(process.argv[3] === '--' ? process.argv.slice(4) : process.argv.slice(3))
+          .then((code) => { process.exitCode = code })
+      : null
+  if (!run) {
+    console.error('usage: node actions.mjs install|launch|exec [--] [freebuff args...]')
     process.exit(2)
   }
-  main().catch((error) => {
+  run().catch((error) => {
     console.error(error.message)
     process.exit(1)
   })

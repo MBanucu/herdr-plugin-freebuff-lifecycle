@@ -173,3 +173,11 @@ oneshot at login. The launch action then runs the nix-packaged binary
 via `FREEBUFF_LIFECYCLE_BIN` and never touches npm. Setting
 `enable = false` unlinks the plugin at next login; removing the import
 entirely leaves the registration in place (unlink once by hand).
+
+The plugin package also provides a plain `freebuff` command in the
+system profile, so no plugin action invocation is needed: typing
+`freebuff` in a herdr pane ensures the consumer is running and starts
+the lifecycle Freebuff in that same pane with socket and pane identity
+wired (arguments pass through, e.g. `freebuff --continue <id>`).
+Outside herdr it simply execs the lifecycle binary with no reporting.
+The unwired binary remains available as `freebuff-lifecycle`.
