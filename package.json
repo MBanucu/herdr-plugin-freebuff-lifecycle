@@ -1,0 +1,1 @@
+{"name":"herdr-plugin-freebuff-lifecycle","private":true,"scripts":{"start":"node consumer.mjs","test":"node --test test/consumer.test.mjs"},"type":"module","version":"0.1.0"}

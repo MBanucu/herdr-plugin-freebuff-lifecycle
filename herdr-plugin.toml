@@ -1,0 +1,18 @@
+id = "mbanucu.freebuff-lifecycle"
+name = "Freebuff Lifecycle"
+version = "0.1.0"
+min_herdr_version = "0.7.0"
+description = "Consume Freebuff lifecycle NDJSON events and report agent state to Herdr"
+platforms = ["linux", "macos"]
+
+[[panes]]
+id = "consumer"
+title = "Freebuff lifecycle consumer"
+placement = "split"
+command = ["node", "consumer.mjs"]
+
+[[actions]]
+id = "start-consumer"
+title = "Start Freebuff lifecycle consumer"
+contexts = ["workspace"]
+command = ["node", "consumer.mjs"]
