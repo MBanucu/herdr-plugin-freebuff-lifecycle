@@ -19,7 +19,7 @@ import { defaultSocketPath } from './consumer.mjs'
 // overrides exist for testing (local tarball before the package is on npm)
 // and for users who deliberately want a different build.
 export const FREEBUFF_PACKAGE = '@mbanucu/freebuff-lifecycle'
-export const FREEBUFF_VERSION = '0.2.39-lifecycle.4'
+export const FREEBUFF_VERSION = '0.2.39-lifecycle.5'
 export const PLUGIN_ID = 'mbanucu.freebuff-lifecycle'
 
 export function installSpec(env = process.env) {
