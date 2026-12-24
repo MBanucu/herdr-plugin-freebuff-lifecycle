@@ -138,8 +138,10 @@ they are restarted.
 - **Pane mapping is explicit.** The hello must carry the correct pane
   id; a wrong id reports state onto the wrong pane. The in-process adapter
   cannot get this wrong.
-- Unix sockets only in this prototype (Linux/macOS); Windows would need the
-  named-pipe equivalent.
+- Unix sockets only in this prototype (Linux/macOS/Termux Android); Windows
+  would need the named-pipe equivalent. On Termux the plugin actions use the
+  Termux `node` and `npm` binaries and unmodified Termux bash panes start the
+  npm launcher through termux-exec.
 
 ## Compared to the in-process adapter
 

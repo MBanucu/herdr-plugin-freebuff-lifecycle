@@ -3,7 +3,7 @@ name = "Freebuff Lifecycle"
 version = "0.2.0"
 min_herdr_version = "0.7.0"
 description = "Consume Freebuff lifecycle NDJSON events and report agent state to Herdr"
-platforms = ["linux", "macos"]
+platforms = ["linux", "macos", "android"]
 
 [[panes]]
 id = "consumer"
