@@ -211,12 +211,20 @@ test('fake herdr executable receives argv and a scrubbed environment', async () 
   process.env.LD_PRELOAD = '/musl/libucontext.so.1'
   try {
     await withServer({ bin: fake, coalesceMs: 1, seqSeed: 0 }, async (socketPath) => {
-      await sendLines(socketPath, [
-        '{"type":"lifecycle_hello","version":1,"context":{"paneId":"wZ:p9"},"pid":999,"cwd":"/"}',
-        '{"type":"session_started","seq":1,"sessionId":"s1","cwd":"/"}',
-        '{"type":"state_changed","seq":2,"state":"blocked"}',
-        '{"type":"session_ended","seq":3,"sessionId":"s1"}',
-      ])
+      await new Promise((resolve) => {
+        const socket = connect(socketPath, async () => {
+          socket.write([
+            '{"type":"lifecycle_hello","version":1,"context":{"paneId":"wZ:p9"},"pid":999,"cwd":"/"}',
+            '{"type":"session_started","seq":1,"sessionId":"s1","cwd":"/"}',
+            '{"type":"state_changed","seq":2,"state":"blocked"}',
+          ].join('\n') + '\n')
+          // Let the coalesced state report fire before the stream ends.
+          await sleep(50)
+          socket.end('{"type":"session_ended","seq":3,"sessionId":"s1"}\n')
+        })
+        socket.on('close', resolve)
+        socket.on('error', resolve)
+      })
       await sleep(100)
     })
   } finally {
@@ -226,7 +234,8 @@ test('fake herdr executable receives argv and a scrubbed environment', async () 
   const lines = readFileSync(log, 'utf8').trim().split('\n')
   assert.equal(lines.length, 3)
   assert.ok(lines.every((l) => l.endsWith('|unset')), lines.join('\n'))
-  assert.match(lines[0], /report-agent-session wZ:p9 .* -- freebuff --continue s1/)
-  assert.match(lines[1], /report-agent wZ:p9 .* --state blocked/)
-  assert.match(lines[2], /release-agent wZ:p9/)
+  // herdr calls are spawned concurrently, so their log order is not fixed.
+  assert.ok(lines.some((l) => /report-agent-session wZ:p9 .* -- freebuff --continue s1/.test(l)), lines.join('\n'))
+  assert.ok(lines.some((l) => /report-agent wZ:p9 .* --state blocked/.test(l)), lines.join('\n'))
+  assert.ok(lines.some((l) => /release-agent wZ:p9/.test(l)), lines.join('\n'))
 })
