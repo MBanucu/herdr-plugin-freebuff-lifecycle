@@ -17,6 +17,12 @@ import { fileURLToPath } from 'node:url'
 const DEFAULT_SOURCE = 'freebuff'
 const DEFAULT_AGENT = 'freebuff'
 const DEFAULT_COALESCE_MS = 10
+const RESUME_COMMAND = 'freebuff'
+// herdr's resume-argv rules (verified against herdr 0.9.5): starts with a
+// plain command name (no path separators), no apostrophes or control
+// characters in any arg, at most 64 args and 8 KiB total.
+const MAX_RESUME_ARGS = 64
+const MAX_RESUME_BYTES = 8 * 1024
 
 export function isValidSessionId(sessionId) {
   if (typeof sessionId !== 'string' || sessionId.length === 0) return false
@@ -27,6 +33,59 @@ export function isValidSessionId(sessionId) {
 
 export function isValidPaneId(paneId) {
   return typeof paneId === 'string' && /^[A-Za-z0-9:_-]+$/.test(paneId)
+}
+
+function isResumeSafeArg(value) {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    !value.includes("'") &&
+    // eslint-disable-next-line no-control-regex
+    !/[\u0000-\u001f\u007f]/.test(value)
+  )
+}
+
+export function isValidResumeArgv(argv) {
+  if (!Array.isArray(argv) || argv.length === 0 || argv.length > MAX_RESUME_ARGS) {
+    return false
+  }
+  const [command] = argv
+  if (typeof command !== 'string' || !command || /[/\\]/.test(command)) return false
+  let bytes = 0
+  for (const arg of argv) {
+    if (!isResumeSafeArg(arg)) return false
+    bytes += Buffer.byteLength(arg, 'utf8') + 1
+    if (bytes > MAX_RESUME_BYTES) return false
+  }
+  return true
+}
+
+/**
+ * Resume command herdr runs after a server restart. The conversation id is
+ * the `--continue` id reported in session_started; the selected model must
+ * be passed explicitly because `--model` is a per-launch override that is
+ * never written to settings. When the plugin knows its socket path, the
+ * command is wrapped with `env` so the restored process keeps streaming
+ * lifecycle events (and can refresh this same resume command on the next
+ * restart).
+ */
+export function buildResumeArgv({ sessionId, cwd, model, paneId, socketPath }) {
+  if (!isValidSessionId(sessionId)) return null
+  const base = [RESUME_COMMAND, '--continue', sessionId]
+  const withOptional = [...base]
+  if (isResumeSafeArg(cwd)) withOptional.push('--cwd', cwd)
+  if (isResumeSafeArg(model)) withOptional.push('--model', model)
+  let argv = isValidResumeArgv(withOptional) ? withOptional : base
+  if (isValidPaneId(paneId) && isResumeSafeArg(socketPath)) {
+    const wrapped = [
+      'env',
+      `FREEBUFF_LIFECYCLE_SOCKET=${socketPath}`,
+      `FREEBUFF_LIFECYCLE_PANE_ID=${paneId}`,
+      ...argv,
+    ]
+    if (isValidResumeArgv(wrapped)) argv = wrapped
+  }
+  return isValidResumeArgv(argv) ? argv : null
 }
 
 function scrubEnv(env) {
@@ -53,6 +112,7 @@ export function createTranslator(options) {
   const source = options.source ?? DEFAULT_SOURCE
   const agent = options.agent ?? DEFAULT_AGENT
   const coalesceMs = options.coalesceMs ?? DEFAULT_COALESCE_MS
+  const socketPath = options.socketPath
   const childEnv = scrubEnv(options.env ?? process.env)
 
   const completedTurns = new Set()
@@ -106,9 +166,14 @@ export function createTranslator(options) {
           const args = ['pane', 'report-agent-session', paneId, '--source', source,
             '--agent', agent, '--seq', String(nextSeq(event.seq)),
             '--agent-session-id', String(event.sessionId ?? '')]
-          if (isValidSessionId(event.sessionId)) {
-            args.push('--', 'freebuff', '--continue', event.sessionId)
-          }
+          const resumeArgv = buildResumeArgv({
+            sessionId: event.sessionId,
+            cwd: event.cwd,
+            model: event.model,
+            paneId,
+            socketPath,
+          })
+          if (resumeArgv) args.push('--', ...resumeArgv)
           run(args)
           break
         }
@@ -201,6 +266,7 @@ export function createConsumerServer(options = {}) {
             exec: options.exec,
             env: options.env,
             coalesceMs: options.coalesceMs,
+            socketPath: options.socketPath,
           })
           continue
         }
@@ -225,7 +291,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const socketPath = process.argv[2] ?? defaultSocketPath()
   mkdirSync(dirname(socketPath), { recursive: true })
   rmSync(socketPath, { force: true })
-  const server = createConsumerServer()
+  const server = createConsumerServer({ socketPath })
   server.listen(socketPath, () => {
     console.log(`freebuff-lifecycle consumer listening on ${socketPath}`)
     console.log('connect with a hello line: {"type":"lifecycle_hello","version":1,"context":{"paneId":"<pane id>"},"pid":<pid>,"cwd":"<cwd>"}')

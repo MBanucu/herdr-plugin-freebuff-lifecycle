@@ -31,7 +31,8 @@ test('every event maps to the in-process adapter argv', async () => {
   await sleep(20)
   assert.deepEqual(calls.map((c) => c.args), [
     ['pane', 'report-agent-session', 'wG:p1', '--source', 'freebuff', '--agent', 'freebuff',
-      '--seq', '1', '--agent-session-id', 'sess-1', '--', 'freebuff', '--continue', 'sess-1'],
+      '--seq', '1', '--agent-session-id', 'sess-1', '--', 'freebuff', '--continue', 'sess-1',
+      '--cwd', '/tmp'],
     ['pane', 'report-turn-event', 'wG:p1', '--source', 'freebuff', '--agent', 'freebuff',
       '--event', 'session_ready', '--seq', '2'],
     ['pane', 'report-agent', 'wG:p1', '--source', 'freebuff', '--agent', 'freebuff',
@@ -79,6 +80,56 @@ test('LD_PRELOAD is scrubbed and invalid session ids get no resume argv', () => 
   assert.equal(calls[0].env.LD_PRELOAD, undefined)
   assert.equal(calls[0].env.PATH, '/bin')
   assert.ok(!calls[0].args.includes('--continue'))
+})
+
+test('session_started forwards cwd, model, and the lifecycle env wrapper', () => {
+  const { calls, exec } = recorder()
+  const t = createTranslator({
+    paneId: 'w1:p1',
+    exec,
+    seqSeed: 0,
+    socketPath: '/state/herdr/plugins/mbanucu.freebuff-lifecycle/lifecycle.sock',
+  })
+  t.handleEvent({
+    type: 'session_started',
+    seq: 1,
+    ts: 1,
+    sessionId: '2026-12-24T19-17-26.360Z',
+    cwd: '/work/freebuff-17',
+    model: 'm-9a7e098cc1',
+  })
+  assert.deepEqual(calls[0].args, [
+    'pane', 'report-agent-session', 'w1:p1', '--source', 'freebuff', '--agent', 'freebuff',
+    '--seq', '1', '--agent-session-id', '2026-12-24T19-17-26.360Z', '--',
+    'env',
+    'FREEBUFF_LIFECYCLE_SOCKET=/state/herdr/plugins/mbanucu.freebuff-lifecycle/lifecycle.sock',
+    'FREEBUFF_LIFECYCLE_PANE_ID=w1:p1',
+    'freebuff', '--continue', '2026-12-24T19-17-26.360Z',
+    '--cwd', '/work/freebuff-17', '--model', 'm-9a7e098cc1',
+  ])
+})
+
+test('unsafe cwd or model values are dropped without losing the resume command', () => {
+  const { calls, exec } = recorder()
+  const t = createTranslator({ paneId: 'w1:p1', exec, seqSeed: 0 })
+  t.handleEvent({
+    type: 'session_started',
+    seq: 1,
+    ts: 1,
+    sessionId: 's1',
+    cwd: "/work/it's broken",
+    model: "evil'model",
+  })
+  const argv = calls[0].args.slice(calls[0].args.indexOf('--') + 1)
+  assert.deepEqual(argv, ['freebuff', '--continue', 's1'])
+})
+
+test('legacy session_started events without model keep a valid resume argv', () => {
+  const { calls, exec } = recorder()
+  const t = createTranslator({ paneId: 'w1:p1', exec, seqSeed: 0 })
+  t.handleEvent({ type: 'session_started', seq: 1, ts: 1, sessionId: 's1', cwd: '/work' })
+  const argv = calls[0].args.slice(calls[0].args.indexOf('--') + 1)
+  assert.deepEqual(argv, ['freebuff', '--continue', 's1', '--cwd', '/work'])
 })
 
 test('herdr failure never propagates', () => {

@@ -31,7 +31,11 @@ herdr server (report-agent / report-agent-session / report-turn-event /
   with the same mapping as the in-process adapter prototype
   (`prototype/lifecycle-adapter`, `cli/src/lifecycle/herdr-adapter.ts`):
   `session_started` → `report-agent-session` with resume argv
-  `freebuff --continue <sessionId>` for validated ids only, `session_ready`
+  `freebuff --continue <sessionId> --cwd <cwd> --model <model>` (each
+  optional flag only when present and safe; the conversation id must
+  validate, and the plugin wraps the argv with `env
+  FREEBUFF_LIFECYCLE_SOCKET=… FREEBUFF_LIFECYCLE_PANE_ID=…` so a restored
+  process keeps reporting), `session_ready`
   and the turn events → `report-turn-event`, `state_changed` →
   `report-agent` (rapid reports coalesced, latest wins), `session_ended`
   and stream disconnect → `release-agent`. Duplicate `turn_completed` is
@@ -53,7 +57,7 @@ plugin reports for. Every following line is one lifecycle event from the
 contract (`seq`, `ts`, `type`, payload):
 
 ```json
-{"type":"session_started","seq":1,"ts":1766275200000,"sessionId":"s1","cwd":"/work"}
+{"type":"session_started","seq":1,"ts":1766275200000,"sessionId":"2026-12-24T19-17-26.360Z","cwd":"/work","model":"m-9a7e098cc1"}
 {"type":"session_ready","seq":2,"ts":1766275200100,"sessionId":"s1"}
 {"type":"state_changed","seq":3,"ts":1766275200200,"state":"working"}
 ```
@@ -167,11 +171,13 @@ the right prototype for proving the contract.
 npm test
 ```
 
-Twenty-eight tests (consumer mapping plus install/launch/exec actions with fakes, including detached-consumer spawn, stale socket/pidfile handling, the spawn lock, and a real detached spawn): full event-to-argv mapping, duplicate suppression with
+Consumer tests cover full event-to-argv mapping, duplicate suppression with
 monotonic seq, state coalescing, `LD_PRELOAD` scrubbing and resume-argv
-validation, herdr failure isolation, two concurrent streams mapped by
-hello pane with malformed lines ignored and disconnect release, invalid-hello rejection, and a fake herdr executable recording argv and
-environment.
+validation (including `--model`/`--cwd` forwarding and the lifecycle env
+wrapper), herdr failure isolation, two concurrent streams mapped by hello
+pane with malformed lines ignored and disconnect release, invalid-hello
+rejection, and a fake herdr executable recording argv and environment; the
+actions tests cover install, launch, and detached-consumer spawn with fakes.
 
 ## NixOS (declarative)
 
