@@ -1,18 +1,22 @@
 {
   "schema_version": 2,
-  "fixture_revision": 4,
+  "fixture_revision": 5,
   "invariants": [
     "schema_version is 2 on every event",
     "seq starts at 1 and increases by exactly 1",
     "one sessionId per stream and no event without sessionId",
     "session_started is first and session_ended is last",
+    "session_ended carries a typed reason",
     "every accepted turnId completes exactly once with a valid outcome",
     "turn_blocked carries a valid kind and only applies to a started turn",
     "turn_completed done is not emitted while a turn is blocked",
-    "state_changed is reducer-emitted and matches the projection"
+    "each admission blocker cause has its own event type",
+    "state_changed is reducer-emitted and matches the projection",
+    "blocked state values name their cause"
   ],
   "state_precedence": [
-    "blocked",
+    "blocked_<admission_blocker> (takes precedence over a blocked turn)",
+    "blocked_<turn_block_kind> (first blocked turn wins)",
     "working",
     "idle"
   ],
@@ -123,7 +127,7 @@
           "ts": 1766400001200,
           "sessionId": "s-golden",
           "type": "session_ended",
-          "reason": "user_exit"
+          "reason": "unmount"
         }
       ],
       "expected_final_state": "idle",
@@ -166,7 +170,8 @@
           "seq": 4,
           "ts": 1766400000300,
           "sessionId": "s-golden",
-          "type": "hours_paywall"
+          "type": "hours_paywall",
+          "reason": "paywall"
         },
         {
           "schema_version": 2,
@@ -174,7 +179,7 @@
           "ts": 1766400000400,
           "sessionId": "s-golden",
           "type": "state_changed",
-          "state": "blocked"
+          "state": "blocked_hours_paywall"
         },
         {
           "schema_version": 2,
@@ -223,7 +228,7 @@
           "ts": 1766400001000,
           "sessionId": "s-golden",
           "type": "session_ended",
-          "reason": "user_exit"
+          "reason": "unmount"
         }
       ],
       "expected_final_state": "idle",
@@ -300,7 +305,7 @@
           "ts": 1766400000700,
           "sessionId": "s-golden",
           "type": "state_changed",
-          "state": "blocked"
+          "state": "blocked_permission"
         },
         {
           "schema_version": 2,
@@ -341,7 +346,7 @@
           "ts": 1766400001200,
           "sessionId": "s-golden",
           "type": "session_ended",
-          "reason": "user_exit"
+          "reason": "unmount"
         }
       ],
       "expected_final_state": "idle",
@@ -392,7 +397,7 @@
           "ts": 1766400000400,
           "sessionId": "s-golden",
           "type": "state_changed",
-          "state": "blocked"
+          "state": "blocked_released_session"
         },
         {
           "schema_version": 2,
@@ -443,7 +448,7 @@
           "seq": 4,
           "ts": 1766400000300,
           "sessionId": "s-golden",
-          "type": "admission_error"
+          "type": "admission_failed"
         },
         {
           "schema_version": 2,
@@ -451,7 +456,7 @@
           "ts": 1766400000400,
           "sessionId": "s-golden",
           "type": "state_changed",
-          "state": "blocked"
+          "state": "blocked_admission_failed"
         },
         {
           "schema_version": 2,
@@ -541,7 +546,7 @@
           "ts": 1766400001500,
           "sessionId": "s-golden",
           "type": "session_ended",
-          "reason": "user_exit"
+          "reason": "unmount"
         }
       ],
       "expected_final_state": "idle",
@@ -626,7 +631,7 @@
           "ts": 1766400000800,
           "sessionId": "s-golden",
           "type": "session_ended",
-          "reason": "user_exit"
+          "reason": "unmount"
         }
       ],
       "expected_final_state": "idle",
@@ -728,7 +733,7 @@
           "ts": 1766400001000,
           "sessionId": "s-golden",
           "type": "state_changed",
-          "state": "blocked"
+          "state": "blocked_question"
         },
         {
           "schema_version": 2,
@@ -769,7 +774,7 @@
           "ts": 1766400001500,
           "sessionId": "s-golden",
           "type": "session_ended",
-          "reason": "user_exit"
+          "reason": "unmount"
         }
       ],
       "expected_final_state": "idle",
@@ -847,7 +852,7 @@
           "ts": 1766400000700,
           "sessionId": "s-golden",
           "type": "state_changed",
-          "state": "blocked"
+          "state": "blocked_question"
         },
         {
           "schema_version": 2,
@@ -872,7 +877,7 @@
           "ts": 1766400001000,
           "sessionId": "s-golden",
           "type": "session_ended",
-          "reason": "user_exit"
+          "reason": "unmount"
         }
       ],
       "expected_final_state": "idle",
@@ -916,7 +921,8 @@
           "seq": 4,
           "ts": 1766400000300,
           "sessionId": "s-golden",
-          "type": "hours_paywall"
+          "type": "hours_paywall",
+          "reason": "rate_limited"
         },
         {
           "schema_version": 2,
@@ -924,7 +930,7 @@
           "ts": 1766400000400,
           "sessionId": "s-golden",
           "type": "state_changed",
-          "state": "blocked"
+          "state": "blocked_hours_paywall"
         },
         {
           "schema_version": 2,
@@ -947,7 +953,7 @@
           "ts": 1766400000700,
           "sessionId": "s-golden",
           "type": "session_ended",
-          "reason": "user_exit"
+          "reason": "unmount"
         }
       ],
       "expected_final_state": "idle",
@@ -1032,7 +1038,7 @@
           "ts": 1766400000800,
           "sessionId": "s-golden",
           "type": "session_ended",
-          "reason": "user_exit"
+          "reason": "unmount"
         }
       ],
       "expected_final_state": "idle",
@@ -1045,5 +1051,5 @@
       }
     }
   },
-  "checksum": "sha256:e872dfd17b0510dc3bea74dad1dc55a8741fc17e61a43f6e9a7b2808977b80ae"
+  "checksum": "sha256:d137062f83fc99b63fe6baebd8e4c72221ea6ae9bdd81fc58495d9d41151726e"
 }

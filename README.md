@@ -100,8 +100,12 @@ The consumer maps v2 facts after the snapshot like v1: `session_started`
 if it arrives, `session_ready`, `prompt_accepted`, `turn_started`,
 `turn_blocked` with `kind`, `turn_resumed`, `turn_completed` with `outcome`,
 `session_ended`, and `state_changed` (core-emitted; the consumer never
-recomputes state). `prompt_queued` is accepted and ignored for herdr
-reports, but it clears any active admission blocker. Unknown types,
+recomputes state). Contract revision 5 blocked states name their cause
+(`blocked_question`, `blocked_released_session`, ...); the consumer maps
+every `blocked_*` value to herdr's coarse `blocked` state and still accepts
+the coarse `blocked` value from older core. `prompt_queued` is accepted and
+ignored for herdr reports, but it clears any active admission blocker.
+Unknown types,
 malformed lines, invalid or mismatched session ids, out-of-order events and
 duplicates are ignored without crashing. Duplicate `turn_completed`
 suppression still applies. Closing the stream still releases an active
@@ -123,8 +127,8 @@ and by stream close.
 | --- | --- | --- |
 | `released_session` | blocker | One Enter: `herdr agent send-keys <paneId> enter` |
 | `hours_paywall` | blocker | One Enter to open the model picker, then a second Enter after `recoveryDelayMs` (default 500 ms) |
-| `admission_error` | blocker | No keys; the core `state_changed` report already shows blocked |
-| `session_expired_error` | blocker | No keys in this watchdog (outside its key recipes) |
+| `session_expired`, `waiting_room_required`, `session_model_mismatch`, `session_superseded`, `waiting_room_queued`, `admission_timeout`, `admission_server_error`, `admission_refused`, `admission_failed`, `admission_error` | blocker | No keys; the core `state_changed` report already shows blocked |
+| `session_expired_error` (legacy core) | blocker | No keys in this watchdog (outside its key recipes) |
 | `admission_dismissed` | clears the blocker | Cancels the pending second Enter |
 
 For `hours_paywall`, Freebuff's model picker starts on its low-cost fallback
@@ -135,10 +139,10 @@ fresh snapshot, or `close()` cancels it. Recovery calls use the existing
 argv-array exec path with no shell, the scrubbed child environment, and
 failure isolation.
 
-**Snapshot limit:** a snapshot-only connection carries only coarse `state`,
-not a granular admission blocker. The watchdog never infers a recovery
-action from snapshot state, including `state: "blocked"`; it only reacts to
-granular v2 blocker facts after the snapshot.
+**Snapshot limit:** a snapshot-only connection carries only `state`, not a
+granular admission blocker. The watchdog never infers a recovery action from
+snapshot state, including `state: "blocked"` or a `blocked_<cause>` value;
+it only reacts to granular v2 blocker facts after the snapshot.
 
 **Default on:** recovery is enabled by default. Disable it with explicit
 `recovery: false` for the translator and server options (this always wins),
@@ -280,7 +284,7 @@ validation (including `--model`/`--cwd` forwarding and the lifecycle env
 wrapper), herdr failure isolation, two concurrent streams mapped by hello
 pane with malformed lines ignored and disconnect release, invalid-hello
 rejection, and a fake herdr executable recording argv and environment. They
-also verify the copied v2 golden fixture (`schema_version` 2, revision >= 4,
+also verify the copied v2 golden fixture (`schema_version` 2, revision >= 5,
 checksum), replay every fixture sequence through the v2 translator with
 monotonic reported `--seq`, valid `--state` values, duplicate
 `turn_completed` suppression and a final release, cover the v2 snapshot
@@ -293,9 +297,13 @@ sessionId and conflicting snapshot sessionId rejected), and check that
 plain v1 hello and `supported_versions: [1]` stay on v1. Recovery tests
 cover released_session and hours_paywall Enter calls, duplicate blocker
 suppression, the delayed second Enter and its cancellation on every
-clearing fact, snapshot, and close, no keys for admission_error,
-session_expired_error, and snapshot-only blocked state, the env and option
-opt-outs (including server env), v1 ignoring admission facts, scrubbed env
+clearing fact, snapshot, and close, no keys for the non-key blockers
+(`session_expired`, `waiting_room_required`, `session_model_mismatch`,
+`session_superseded`, `waiting_room_queued`, `admission_timeout`,
+`admission_server_error`, `admission_refused`, `admission_failed`,
+`admission_error`, and legacy `session_expired_error`), snapshot-only blocked
+states, the env and option opt-outs (including server env), v1 ignoring
+admission facts, scrubbed env
 with argv arrays, and failure isolation. The actions tests
 cover install, launch, and detached-consumer spawn with fakes.
 
