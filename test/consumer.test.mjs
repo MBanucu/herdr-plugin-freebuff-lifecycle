@@ -611,15 +611,35 @@ test('v2 snapshot-only blocked state never triggers recovery', async () => {
   t.close()
 })
 
-test('v2 recovery is off by default and only enabled explicitly', async () => {
-  const cases = [
+test('v2 recovery defaults on with explicit opt-out', async () => {
+  // Default-on translator cases: released_session and hours_paywall send keys.
+  for (const [name, options] of [
     ['env unset', { env: { PATH: '/bin' } }],
-    ['env 0', { env: { FREEBUFF_LIFECYCLE_RECOVERY: '0', PATH: '/bin' } }],
+    ['env 1', { env: { FREEBUFF_LIFECYCLE_RECOVERY: '1', PATH: '/bin' } }],
     ['env other value', { env: { FREEBUFF_LIFECYCLE_RECOVERY: 'yes', PATH: '/bin' } }],
+  ]) {
+    const { calls, exec } = recorder()
+    const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 10, ...options })
+    t.handleEvent(v2Snapshot(1, 's1'))
+    t.handleEvent(v2Event('released_session', 2, 's1'))
+    t.handleEvent(v2Event('admission_dismissed', 3, 's1'))
+    t.handleEvent(v2Event('hours_paywall', 4, 's1'))
+    await sleep(30)
+    assert.deepEqual(sendKeys(calls), [
+      ['agent', 'send-keys', 'w2:p1', 'enter'],
+      ['agent', 'send-keys', 'w2:p1', 'enter'],
+      ['agent', 'send-keys', 'w2:p1', 'enter'],
+    ], name)
+    t.close()
+  }
+  // Disabled cases: env 0 / false (case-insensitive) and explicit recovery: false.
+  for (const [name, options] of [
+    ['env 0', { env: { FREEBUFF_LIFECYCLE_RECOVERY: '0', PATH: '/bin' } }],
+    ['env false', { env: { FREEBUFF_LIFECYCLE_RECOVERY: 'false', PATH: '/bin' } }],
+    ['env FALSE', { env: { FREEBUFF_LIFECYCLE_RECOVERY: 'FALSE', PATH: '/bin' } }],
     ['explicit option false despite env 1', {
       recovery: false, env: { FREEBUFF_LIFECYCLE_RECOVERY: '1', PATH: '/bin' } }],
-  ]
-  for (const [name, options] of cases) {
+  ]) {
     const { calls, exec } = recorder()
     const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 10, ...options })
     t.handleEvent(v2Snapshot(1, 's1'))
@@ -630,24 +650,17 @@ test('v2 recovery is off by default and only enabled explicitly', async () => {
     assert.equal(sendKeys(calls).length, 0, name)
     t.close()
   }
-  // Translator enabled by env 1.
-  {
-    const { calls, exec } = recorder()
-    const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 10,
-      env: { FREEBUFF_LIFECYCLE_RECOVERY: '1', PATH: '/bin' } })
-    t.handleEvent(v2Snapshot(1, 's1'))
-    t.handleEvent(v2Event('released_session', 2, 's1'))
-    assert.deepEqual(sendKeys(calls), [['agent', 'send-keys', 'w2:p1', 'enter']])
-    t.close()
-  }
-  // Server env unset sends no keys; server env 1 enables recovery.
-  for (const [name, env, expected] of [
-    ['server env unset', { PATH: '/bin' }, 0],
-    ['server env 0', { FREEBUFF_LIFECYCLE_RECOVERY: '0', PATH: '/bin' }, 0],
-    ['server env 1', { FREEBUFF_LIFECYCLE_RECOVERY: '1', PATH: '/bin' }, 1],
+  // Server env unset enables recovery by default; opt-outs disable it.
+  for (const [name, options, expected] of [
+    ['server env unset', { env: { PATH: '/bin' } }, 1],
+    ['server env 0', { env: { FREEBUFF_LIFECYCLE_RECOVERY: '0', PATH: '/bin' } }, 0],
+    ['server env false', { env: { FREEBUFF_LIFECYCLE_RECOVERY: 'false', PATH: '/bin' } }, 0],
+    ['server env 1', { env: { FREEBUFF_LIFECYCLE_RECOVERY: '1', PATH: '/bin' } }, 1],
+    ['server explicit recovery false', {
+      recovery: false, env: { FREEBUFF_LIFECYCLE_RECOVERY: '1', PATH: '/bin' } }, 0],
   ]) {
     const { calls, exec } = recorder()
-    await withServer({ exec, coalesceMs: 1, seqSeed: 0, recoveryDelayMs: 10, env }, async (socketPath) => {
+    await withServer({ exec, coalesceMs: 1, seqSeed: 0, recoveryDelayMs: 10, ...options }, async (socketPath) => {
       await sendLines(socketPath, [
         '{"type":"lifecycle_hello","version":1,"supported_versions":[1,2],"context":{"paneId":"wD:p1"},"pid":1,"cwd":"/repo"}',
         JSON.stringify(v2Snapshot(1, 's1')),
