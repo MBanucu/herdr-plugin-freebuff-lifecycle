@@ -15,10 +15,11 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const COARSE_STATES = ['idle', 'working', 'blocked']
-// Every v2 admission blocker event type (contract revision 5, plus the
+// Every v2 admission blocker event type (contract revision 6, plus the
 // legacy session_expired_error name from older core streams).
 const ADMISSION_BLOCKER_TYPES = new Set([
   'released_session',
+  'session_taken_over',
   'hours_paywall',
   'session_expired',
   'waiting_room_required',
@@ -33,9 +34,10 @@ const ADMISSION_BLOCKER_TYPES = new Set([
   'session_expired_error',
 ])
 
-// herdr accepts only its coarse states. Contract revision 5 blocked states
-// name their cause (`blocked_question`, `blocked_released_session`, ...); map
-// them to `blocked`, while still accepting the coarse `blocked` value too.
+// herdr accepts only its coarse states. Contract revision 5+ blocked states
+// name their cause (`blocked_question`, `blocked_released_session`,
+// `blocked_session_taken_over`, ...); map them to `blocked`, while still
+// accepting the coarse `blocked` value too.
 function normalizeState(state) {
   if (typeof state !== 'string') return null
   if (COARSE_STATES.includes(state)) return state
@@ -376,6 +378,7 @@ export function createTranslator(options) {
         clearAdmissionBlocker()
         break
       case 'released_session':
+      case 'session_taken_over':
       case 'hours_paywall':
       case 'session_expired':
       case 'waiting_room_required':

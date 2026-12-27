@@ -207,11 +207,11 @@ const fixture = JSON.parse(readFileSync(new URL('./fixtures/lifecycle-v2.golden.
 
 test('v2 golden fixture matches contract revision and checksum', () => {
   assert.equal(fixture.schema_version, 2)
-  assert.ok(fixture.fixture_revision >= 5)
+  assert.ok(fixture.fixture_revision >= 6)
   const { checksum, ...body } = fixture
   const digest = createHash('sha256').update(JSON.stringify(body)).digest('hex')
   assert.equal(checksum, `sha256:${digest}`)
-  assert.equal(checksum, 'sha256:d137062f83fc99b63fe6baebd8e4c72221ea6ae9bdd81fc58495d9d41151726e')
+  assert.equal(checksum, 'sha256:ddb072ad11d16db1c3cf2dd8192355680347ec85c3b883f3cc7b6dc6456021df')
 })
 
 test('every v2 golden sequence replays to monotonic herdr reports with duplicate suppression', () => {
@@ -585,6 +585,7 @@ test('v2 clearing, dismissal, new snapshot and close cancel the pending second e
 
 test('v2 non-key blockers send no keys but keep blocker tracking', async () => {
   for (const type of [
+    'session_taken_over',
     'session_expired',
     'waiting_room_required',
     'session_model_mismatch',
@@ -614,7 +615,7 @@ test('v2 non-key blockers send no keys but keep blocker tracking', async () => {
 })
 
 test('v2 snapshot blocked states report coarse blocked and never trigger recovery', async () => {
-  for (const state of ['blocked', 'blocked_released_session', 'blocked_question']) {
+  for (const state of ['blocked', 'blocked_released_session', 'blocked_session_taken_over', 'blocked_question']) {
     const { calls, exec } = recorder()
     const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true,
       recoveryDelayMs: 10, recovery: true, coalesceMs: 1 })

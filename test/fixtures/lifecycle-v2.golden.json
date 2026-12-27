@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "fixture_revision": 5,
+  "fixture_revision": 6,
   "invariants": [
     "schema_version is 2 on every event",
     "seq starts at 1 and increases by exactly 1",
@@ -406,6 +406,66 @@
           "sessionId": "s-golden",
           "type": "session_ended",
           "reason": "session_released"
+        }
+      ],
+      "expected_final_state": "idle",
+      "final_snapshot": {
+        "type": "lifecycle_snapshot",
+        "schema_version": 2,
+        "seq": 6,
+        "sessionId": "s-golden",
+        "state": "idle"
+      }
+    },
+    "taken_over": {
+      "description": "A known takeover (superseded status or taken_over gate) blocks the session as session_taken_over, then the stream ends with status_other/superseded.",
+      "events": [
+        {
+          "schema_version": 2,
+          "seq": 1,
+          "ts": 1766400000000,
+          "sessionId": "s-golden",
+          "type": "session_started",
+          "cwd": "/repo"
+        },
+        {
+          "schema_version": 2,
+          "seq": 2,
+          "ts": 1766400000100,
+          "sessionId": "s-golden",
+          "type": "session_ready"
+        },
+        {
+          "schema_version": 2,
+          "seq": 3,
+          "ts": 1766400000200,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 4,
+          "ts": 1766400000300,
+          "sessionId": "s-golden",
+          "type": "session_taken_over"
+        },
+        {
+          "schema_version": 2,
+          "seq": 5,
+          "ts": 1766400000400,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "blocked_session_taken_over"
+        },
+        {
+          "schema_version": 2,
+          "seq": 6,
+          "ts": 1766400000500,
+          "sessionId": "s-golden",
+          "type": "session_ended",
+          "reason": "status_other",
+          "status": "superseded"
         }
       ],
       "expected_final_state": "idle",
@@ -1051,5 +1111,5 @@
       }
     }
   },
-  "checksum": "sha256:d137062f83fc99b63fe6baebd8e4c72221ea6ae9bdd81fc58495d9d41151726e"
+  "checksum": "sha256:ddb072ad11d16db1c3cf2dd8192355680347ec85c3b883f3cc7b6dc6456021df"
 }

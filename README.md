@@ -100,10 +100,10 @@ The consumer maps v2 facts after the snapshot like v1: `session_started`
 if it arrives, `session_ready`, `prompt_accepted`, `turn_started`,
 `turn_blocked` with `kind`, `turn_resumed`, `turn_completed` with `outcome`,
 `session_ended`, and `state_changed` (core-emitted; the consumer never
-recomputes state). Contract revision 5 blocked states name their cause
-(`blocked_question`, `blocked_released_session`, ...); the consumer maps
-every `blocked_*` value to herdr's coarse `blocked` state and still accepts
-the coarse `blocked` value from older core. `prompt_queued` is accepted and
+recomputes state). Contract revision 5+ blocked states name their cause
+(`blocked_question`, `blocked_released_session`, `blocked_session_taken_over`,
+...); the consumer maps every `blocked_*` value to herdr's coarse `blocked`
+state and still accepts the coarse `blocked` value from older core. `prompt_queued` is accepted and
 ignored for herdr reports, but it clears any active admission blocker.
 Unknown types,
 malformed lines, invalid or mismatched session ids, out-of-order events and
@@ -126,6 +126,7 @@ and by stream close.
 | Admission fact | Tracked as | Recovery action |
 | --- | --- | --- |
 | `released_session` | blocker | One Enter: `herdr agent send-keys <paneId> enter` |
+| `session_taken_over` | blocker | No keys: a known takeover (`superseded` status or `taken_over` gate) must not fight the other instance |
 | `hours_paywall` | blocker | One Enter to open the model picker, then a second Enter after `recoveryDelayMs` (default 500 ms) |
 | `session_expired`, `waiting_room_required`, `session_model_mismatch`, `session_superseded`, `waiting_room_queued`, `admission_timeout`, `admission_server_error`, `admission_refused`, `admission_failed`, `admission_error` | blocker | No keys; the core `state_changed` report already shows blocked |
 | `session_expired_error` (legacy core) | blocker | No keys in this watchdog (outside its key recipes) |
@@ -284,7 +285,7 @@ validation (including `--model`/`--cwd` forwarding and the lifecycle env
 wrapper), herdr failure isolation, two concurrent streams mapped by hello
 pane with malformed lines ignored and disconnect release, invalid-hello
 rejection, and a fake herdr executable recording argv and environment. They
-also verify the copied v2 golden fixture (`schema_version` 2, revision >= 5,
+also verify the copied v2 golden fixture (`schema_version` 2, revision >= 6,
 checksum), replay every fixture sequence through the v2 translator with
 monotonic reported `--seq`, valid `--state` values, duplicate
 `turn_completed` suppression and a final release, cover the v2 snapshot
@@ -298,7 +299,7 @@ plain v1 hello and `supported_versions: [1]` stay on v1. Recovery tests
 cover released_session and hours_paywall Enter calls, duplicate blocker
 suppression, the delayed second Enter and its cancellation on every
 clearing fact, snapshot, and close, no keys for the non-key blockers
-(`session_expired`, `waiting_room_required`, `session_model_mismatch`,
+(`session_taken_over`, `session_expired`, `waiting_room_required`, `session_model_mismatch`,
 `session_superseded`, `waiting_room_queued`, `admission_timeout`,
 `admission_server_error`, `admission_refused`, `admission_failed`,
 `admission_error`, and legacy `session_expired_error`), snapshot-only blocked
