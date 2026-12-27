@@ -14,7 +14,34 @@ import { mkdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const VALID_STATES = ['idle', 'working', 'blocked']
+const COARSE_STATES = ['idle', 'working', 'blocked']
+// Every v2 admission blocker event type (contract revision 5, plus the
+// legacy session_expired_error name from older core streams).
+const ADMISSION_BLOCKER_TYPES = new Set([
+  'released_session',
+  'hours_paywall',
+  'session_expired',
+  'waiting_room_required',
+  'session_model_mismatch',
+  'session_superseded',
+  'waiting_room_queued',
+  'admission_timeout',
+  'admission_server_error',
+  'admission_refused',
+  'admission_failed',
+  'admission_error',
+  'session_expired_error',
+])
+
+// herdr accepts only its coarse states. Contract revision 5 blocked states
+// name their cause (`blocked_question`, `blocked_released_session`, ...); map
+// them to `blocked`, while still accepting the coarse `blocked` value too.
+function normalizeState(state) {
+  if (typeof state !== 'string') return null
+  if (COARSE_STATES.includes(state)) return state
+  if (state.startsWith('blocked_')) return 'blocked'
+  return null
+}
 const DEFAULT_SOURCE = 'freebuff'
 const DEFAULT_AGENT = 'freebuff'
 const DEFAULT_COALESCE_MS = 10
@@ -175,32 +202,29 @@ export function createTranslator(options) {
   }
 
   const handleAdmissionFact = (type) => {
+    if (ADMISSION_BLOCKER_TYPES.has(type)) {
+      // Trigger recovery only on a new blocker episode.
+      if (admissionBlocker !== null) return
+      admissionBlocker = type
+      if (!recoveryEnabled) return
+      if (type === 'released_session') {
+        sendEnter()
+      } else if (type === 'hours_paywall') {
+        // First Enter opens the model picker; the second accepts the
+        // low-cost fallback only while the same paywall blocker is active.
+        sendEnter()
+        clearRecoveryTimer()
+        recoveryTimer = setTimeout(() => {
+          recoveryTimer = null
+          if (closed || admissionBlocker !== 'hours_paywall') return
+          sendEnter()
+        }, recoveryDelayMs)
+        recoveryTimer.unref?.()
+      }
+      // Every other blocker type tracks the blocker with no key injection.
+      return
+    }
     switch (type) {
-      case 'released_session':
-      case 'hours_paywall':
-      case 'admission_error':
-      case 'session_expired_error':
-        // Trigger recovery only on a new blocker episode.
-        if (admissionBlocker !== null) return
-        admissionBlocker = type
-        if (!recoveryEnabled) return
-        if (type === 'released_session') {
-          sendEnter()
-        } else if (type === 'hours_paywall') {
-          // First Enter opens the model picker; the second accepts the
-          // low-cost fallback only while the same paywall blocker is active.
-          sendEnter()
-          clearRecoveryTimer()
-          recoveryTimer = setTimeout(() => {
-            recoveryTimer = null
-            if (closed || admissionBlocker !== 'hours_paywall') return
-            sendEnter()
-          }, recoveryDelayMs)
-          recoveryTimer.unref?.()
-        }
-        // admission_error and session_expired_error track the blocker with
-        // no key injection.
-        return
       case 'admission_dismissed':
       case 'session_ready':
       case 'prompt_accepted':
@@ -225,8 +249,9 @@ export function createTranslator(options) {
   }
 
   const reportState = (state, eventSeq) => {
-    if (!VALID_STATES.includes(state)) return
-    pendingState = { state, seq: nextSeq(eventSeq) }
+    const normalized = normalizeState(state)
+    if (normalized === null) return
+    pendingState = { state: normalized, seq: nextSeq(eventSeq) }
     if (stateTimer === null) stateTimer = setTimeout(flushState, coalesceMs)
   }
 
@@ -294,7 +319,7 @@ export function createTranslator(options) {
       if (event.schema_version !== 2 ||
           typeof event.seq !== 'number' || !Number.isSafeInteger(event.seq) || event.seq < 1 ||
           !isValidSessionId(event.sessionId) ||
-          !(event.state === null || VALID_STATES.includes(event.state))) {
+          !(event.state === null || normalizeState(event.state) !== null)) {
         return
       }
       if (streamSessionId !== null && event.sessionId !== streamSessionId) return
@@ -352,6 +377,15 @@ export function createTranslator(options) {
         break
       case 'released_session':
       case 'hours_paywall':
+      case 'session_expired':
+      case 'waiting_room_required':
+      case 'session_model_mismatch':
+      case 'session_superseded':
+      case 'waiting_room_queued':
+      case 'admission_timeout':
+      case 'admission_server_error':
+      case 'admission_refused':
+      case 'admission_failed':
       case 'admission_error':
       case 'session_expired_error':
       case 'admission_dismissed':

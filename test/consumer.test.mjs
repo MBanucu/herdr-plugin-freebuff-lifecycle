@@ -207,11 +207,11 @@ const fixture = JSON.parse(readFileSync(new URL('./fixtures/lifecycle-v2.golden.
 
 test('v2 golden fixture matches contract revision and checksum', () => {
   assert.equal(fixture.schema_version, 2)
-  assert.ok(fixture.fixture_revision >= 4)
+  assert.ok(fixture.fixture_revision >= 5)
   const { checksum, ...body } = fixture
   const digest = createHash('sha256').update(JSON.stringify(body)).digest('hex')
   assert.equal(checksum, `sha256:${digest}`)
-  assert.equal(checksum, 'sha256:e872dfd17b0510dc3bea74dad1dc55a8741fc17e61a43f6e9a7b2808977b80ae')
+  assert.equal(checksum, 'sha256:d137062f83fc99b63fe6baebd8e4c72221ea6ae9bdd81fc58495d9d41151726e')
 })
 
 test('every v2 golden sequence replays to monotonic herdr reports with duplicate suppression', () => {
@@ -583,8 +583,20 @@ test('v2 clearing, dismissal, new snapshot and close cancel the pending second e
   assert.equal(sendKeys(calls).length, 1, 'close')
 })
 
-test('v2 admission_error and session_expired_error send no keys but keep blocker tracking', async () => {
-  for (const type of ['admission_error', 'session_expired_error']) {
+test('v2 non-key blockers send no keys but keep blocker tracking', async () => {
+  for (const type of [
+    'session_expired',
+    'waiting_room_required',
+    'session_model_mismatch',
+    'session_superseded',
+    'waiting_room_queued',
+    'admission_timeout',
+    'admission_server_error',
+    'admission_refused',
+    'admission_failed',
+    'admission_error',
+    'session_expired_error', // legacy core name
+  ]) {
     const { calls, exec } = recorder()
     const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 10, recovery: true })
     t.handleEvent(v2Snapshot(1, 's1'))
@@ -601,14 +613,22 @@ test('v2 admission_error and session_expired_error send no keys but keep blocker
   }
 })
 
-test('v2 snapshot-only blocked state never triggers recovery', async () => {
-  const { calls, exec } = recorder()
-  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 10, recovery: true })
-  t.handleEvent(v2Snapshot(1, 's1', 'blocked'))
-  t.handleEvent(v2Snapshot(2, 's1', 'blocked'))
-  await sleep(40)
-  assert.equal(sendKeys(calls).length, 0)
-  t.close()
+test('v2 snapshot blocked states report coarse blocked and never trigger recovery', async () => {
+  for (const state of ['blocked', 'blocked_released_session', 'blocked_question']) {
+    const { calls, exec } = recorder()
+    const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true,
+      recoveryDelayMs: 10, recovery: true, coalesceMs: 1 })
+    t.handleEvent(v2Snapshot(1, 's1', state))
+    t.handleEvent(v2Snapshot(2, 's1', state))
+    await sleep(40)
+    assert.equal(sendKeys(calls).length, 0, state)
+    const reports = calls.filter((c) => c.args[1] === 'report-agent')
+    assert.ok(reports.length > 0, state)
+    for (const c of reports) {
+      assert.equal(c.args[c.args.indexOf('--state') + 1], 'blocked', state)
+    }
+    t.close()
+  }
 })
 
 test('v2 recovery defaults on with explicit opt-out', async () => {
