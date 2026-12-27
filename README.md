@@ -79,15 +79,20 @@ followed by a snapshot and then v2 events. Every v2 event carries
 {"type":"state_changed","schema_version":2,"seq":8,"ts":1766275200400,"sessionId":"s1","state":"working"}
 ```
 
-The snapshot covers `seq` and everything before it. The consumer sets its
-covered sequence to `snapshot.seq`, ignores later events with `seq <=
-covered`, and resumes at `snapshot.seq + 1`. Because v2 does not repeat
-`session_started`, a snapshot with no active session reports the pane
-session from `snapshot.sessionId` and the hello `cwd` (no `--model` is
-invented; the lifecycle env wrapper is kept when the socket path is known).
-A valid snapshot `state` is reported through the coalesced `report-agent`
-path so a reconnect restores the visible state. Snapshot-covered turns do
-not emit turn events. A reconnect repeats hello and sends a fresh snapshot.
+The snapshot covers `seq` and everything before it. `snapshot.seq` must be
+a safe integer at least 1, and every v2 event must have a safe integer
+`seq` equal to `covered + 1`; fractional, duplicate, out-of-order, and
+forward-gap sequence numbers are ignored without advancing the covered
+sequence. The stream `sessionId` is established by a valid snapshot (or by
+`session_started` when no snapshot came first); every other event must
+carry a valid `sessionId` matching it, and a snapshot with a conflicting
+`sessionId` is ignored. Because v2 does not repeat `session_started`, a
+snapshot with no active session reports the pane session from
+`snapshot.sessionId` and the hello `cwd` (no `--model` is invented; the
+lifecycle env wrapper is kept when the socket path is known). A valid
+snapshot `state` is reported through the coalesced `report-agent` path so
+a reconnect restores the visible state. Snapshot-covered turns do not emit
+turn events. A reconnect repeats hello and sends a fresh snapshot.
 
 The consumer maps v2 facts after the snapshot like v1: `session_started`
 if it arrives, `session_ready`, `prompt_accepted`, `turn_started`,
@@ -95,12 +100,12 @@ if it arrives, `session_ready`, `prompt_accepted`, `turn_started`,
 `session_ended`, and `state_changed` (core-emitted; the consumer never
 recomputes state). `prompt_queued` is accepted and ignored for herdr
 reports. Admission blocker facts (`released_session`, `hours_paywall`,
-`admission_error`, `session_expired_error`, cleared by
-`admission_dismissed` or a contract non-blocker fact) are tracked
-internally. Unknown types, malformed lines, out-of-order events and
-duplicates with `seq <= covered` are ignored without crashing. Duplicate
-`turn_completed` suppression still applies. Closing the stream still
-releases an active agent.
+`admission_error`, `session_expired_error`, and `admission_dismissed`) are
+accepted and ignored: core-emitted `state_changed` carries the blocked/idle
+state sent to herdr. Unknown types, malformed lines, invalid or mismatched
+session ids, out-of-order events and duplicates are ignored without
+crashing. Duplicate `turn_completed` suppression still applies. Closing the
+stream still releases an active agent.
 
 The reference contract is Freebuff commit
 `6dfa559bbb74c384e467e2157fe484bff841b36e` on `variant/freebuff-lifecycle`
@@ -190,10 +195,11 @@ they are restarted.
   id; a wrong id reports state onto the wrong pane. The in-process adapter
   cannot get this wrong.
 - **v2 coverage is partial.** Permission and auth turn blocks are not
-  emitted by Freebuff yet (only `question` blocks are). Model switches are
-  v1-only metadata re-reports, so they do not appear on the v2 stream: a
-  v2 session reports the model known at session start, and a later model
-  switch is not emitted on v2.
+  emitted by Freebuff yet (only `question` blocks are). At fixture revision
+  3, `lifecycle_snapshot` and `lifecycle_hello` carry no model. Every v2
+  `report-agent-session` therefore omits `--model`, including first connect
+  and reconnect, and a restored v2 session does not keep a selected model.
+  Model switches remain v1-only.
 - Unix sockets only in this prototype (Linux/macOS/Termux Android); Windows
   would need the named-pipe equivalent. On Termux the plugin actions use the
   Termux `node` and `npm` binaries and unmodified Termux bash panes start the
@@ -234,7 +240,10 @@ checksum), replay every fixture sequence through the v2 translator with
 monotonic reported `--seq`, valid `--state` values, duplicate
 `turn_completed` suppression and a final release, cover the v2 snapshot
 reconnect path (session re-established from snapshot plus hello cwd, covered
-events ignored, tail applied) and v2 disconnect/reconnect, and check that
+events ignored, tail applied), v2 disconnect/reconnect, strict v2 sequence
+progression (fractional, forward-gap, duplicate, and out-of-order seqs
+ignored), and v2 sessionId validation (missing/invalid/mismatched event
+sessionId and conflicting snapshot sessionId rejected), and check that
 plain v1 hello and `supported_versions: [1]` stay on v1. The actions tests
 cover install, launch, and detached-consumer spawn with fakes.
 

@@ -327,6 +327,109 @@ test('v2 disconnect releases the agent and a reconnect snapshot resumes at seq +
   assert.ok(completed[0].args.includes('t-1'))
 })
 
+const v2Snapshot = (seq, sessionId = 's1', state = null) => ({
+  type: 'lifecycle_snapshot', schema_version: 2, seq, sessionId, state,
+})
+const v2Event = (type, seq, sessionId, extra = {}) => ({
+  schema_version: 2, seq, sessionId, type, ...extra,
+})
+
+test('v2 snapshot seq must be a safe integer >= 1 and fractional seqs are ignored', () => {
+  const { calls, exec } = recorder()
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, coalesceMs: 1 })
+  t.handleEvent(v2Snapshot(0))
+  t.handleEvent(v2Snapshot(1.5))
+  t.handleEvent(v2Snapshot(Number.NaN))
+  t.handleEvent(v2Snapshot(1))
+  assert.equal(calls.filter((c) => c.args[1] === 'report-agent-session').length, 1)
+  calls.length = 0
+  t.handleEvent(v2Event('prompt_accepted', 1.5, 's1', { turnId: 't-frac' }))
+  t.handleEvent(v2Event('turn_started', 2, 's1', { turnId: 't-1' }))
+  assert.deepEqual(calls.map((c) => [c.args[c.args.indexOf('--event') + 1], c.args.at(-1)]),
+    [['turn_started', '2']])
+})
+
+test('v2 forward-gap seq is ignored without advancing coveredSeq', () => {
+  const { calls, exec } = recorder()
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, coalesceMs: 1 })
+  t.handleEvent(v2Snapshot(1))
+  calls.length = 0
+  t.handleEvent(v2Event('prompt_accepted', 3, 's1', { turnId: 't-gap' }))
+  t.handleEvent(v2Event('prompt_accepted', 2, 's1', { turnId: 't-1' }))
+  assert.deepEqual(calls.map((c) => [c.args[c.args.indexOf('--turn-id') + 1], c.args.at(-1)]),
+    [['t-1', '2']])
+})
+
+test('v2 duplicate and out-of-order seqs are ignored', () => {
+  const { calls, exec } = recorder()
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, coalesceMs: 1 })
+  t.handleEvent(v2Snapshot(1))
+  calls.length = 0
+  t.handleEvent(v2Event('prompt_accepted', 2, 's1', { turnId: 't-1' }))
+  t.handleEvent(v2Event('prompt_accepted', 2, 's1', { turnId: 't-dup' }))
+  t.handleEvent(v2Event('turn_started', 1, 's1', { turnId: 't-old' }))
+  t.handleEvent(v2Event('turn_started', 3, 's1', { turnId: 't-1' }))
+  assert.deepEqual(calls.map((c) => [c.args[c.args.indexOf('--event') + 1],
+    c.args[c.args.indexOf('--turn-id') + 1], c.args.at(-1)]), [
+    ['prompt_accepted', 't-1', '2'],
+    ['turn_started', 't-1', '3'],
+  ])
+})
+
+test('v2 events reject missing, invalid, and unestablished session ids', () => {
+  const { calls, exec } = recorder()
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, coalesceMs: 1 })
+  // No snapshot or session_started yet: a valid sessionId is still rejected.
+  t.handleEvent(v2Event('prompt_accepted', 1, 's1', { turnId: 't-early' }))
+  assert.equal(calls.length, 0)
+  t.handleEvent(v2Snapshot(1))
+  calls.length = 0
+  t.handleEvent(v2Event('prompt_accepted', 2, undefined, { turnId: 't-missing' }))
+  t.handleEvent(v2Event('prompt_accepted', 3, '../bad', { turnId: 't-invalid' }))
+  t.handleEvent(v2Event('session_started', 2, '', { cwd: '/repo' }))
+  // Rejected events did not advance coveredSeq, so seq 2 with a valid id applies.
+  t.handleEvent(v2Event('prompt_accepted', 2, 's1', { turnId: 't-ok' }))
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0].args.slice(calls[0].args.indexOf('--event')),
+    ['--event', 'prompt_accepted', '--turn-id', 't-ok', '--seq', '2'])
+})
+
+test('v2 events reject a sessionId that differs from the established stream id', () => {
+  const { calls, exec } = recorder()
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, coalesceMs: 1 })
+  t.handleEvent(v2Snapshot(1))
+  calls.length = 0
+  t.handleEvent(v2Event('prompt_accepted', 2, 's2', { turnId: 't-wrong' }))
+  t.handleEvent(v2Event('session_started', 2, 's2', { cwd: '/repo' }))
+  t.handleEvent(v2Event('prompt_accepted', 2, 's1', { turnId: 't-ok' }))
+  assert.equal(calls.length, 1)
+  assert.ok(calls[0].args.includes('t-ok'))
+})
+
+test('v2 session_started establishes the stream id when no snapshot came first', () => {
+  const { calls, exec } = recorder()
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, coalesceMs: 1 })
+  t.handleEvent(v2Event('session_started', 1, 's1', { cwd: '/repo' }))
+  t.handleEvent(v2Event('prompt_accepted', 2, 's2', { turnId: 't-wrong' }))
+  t.handleEvent(v2Event('prompt_accepted', 2, 's1', { turnId: 't-ok' }))
+  assert.equal(calls.filter((c) => c.args[1] === 'report-agent-session').length, 1)
+  assert.ok(calls.some((c) => c.args.includes('t-ok')))
+  assert.ok(!calls.some((c) => c.args.includes('t-wrong')))
+})
+
+test('v2 snapshot with a conflicting sessionId is ignored without advancing', async () => {
+  const { calls, exec } = recorder()
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, coalesceMs: 1 })
+  t.handleEvent(v2Snapshot(2, 's1', 'working'))
+  calls.length = 0
+  t.handleEvent(v2Snapshot(3, 's2', 'blocked'))
+  t.handleEvent(v2Event('prompt_accepted', 3, 's1', { turnId: 't-ok' }))
+  await sleep(20)
+  assert.ok(!calls.some((c) => c.args[1] === 'report-agent-session'))
+  assert.ok(!calls.some((c) => c.args.includes('blocked')))
+  assert.ok(calls.some((c) => c.args.includes('t-ok')))
+})
+
 test('plain v1 hello and supported_versions [1] stay on the v1 path', async () => {
   for (const hello of [
     '{"type":"lifecycle_hello","version":1,"context":{"paneId":"wV:p1"},"pid":1,"cwd":"/v1"}',

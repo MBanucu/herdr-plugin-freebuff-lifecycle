@@ -15,12 +15,6 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const VALID_STATES = ['idle', 'working', 'blocked']
-const ADMISSION_BLOCKERS = new Set([
-  'released_session',
-  'hours_paywall',
-  'admission_error',
-  'session_expired_error',
-])
 const DEFAULT_SOURCE = 'freebuff'
 const DEFAULT_AGENT = 'freebuff'
 const DEFAULT_COALESCE_MS = 10
@@ -125,14 +119,10 @@ export function createTranslator(options) {
   const childEnv = scrubEnv(options.env ?? process.env)
 
   const completedTurns = new Set()
-  // v2 projection tracking: core emits state_changed, so this is bookkeeping
-  // only; the display state always comes from core's state_changed.
-  const openTurns = new Set()
-  const blockedTurns = new Set()
-  const queuedTurns = new Set()
-  let admissionBlocker = null
   // Last v2 sequence already covered by a snapshot or applied event.
   let coveredSeq = 0
+  // Stream session id established by the first snapshot or session_started.
+  let streamSessionId = null
   // Seed the report sequence from the wall clock: event seq restarts at 1
   // for every Freebuff process, but herdr remembers the last seq per pane
   // and source across restarts and ignores stale reports, so forwarding
@@ -194,13 +184,6 @@ export function createTranslator(options) {
     run(args)
   }
 
-  const resetTurns = () => {
-    openTurns.clear()
-    blockedTurns.clear()
-    queuedTurns.clear()
-    admissionBlocker = null
-  }
-
   function handleV1Event(event) {
     if (event.type !== 'state_changed' && pendingState) flushState()
     switch (event.type) {
@@ -243,15 +226,16 @@ export function createTranslator(options) {
   function handleV2Event(event) {
     if (event.type === 'lifecycle_snapshot') {
       if (event.schema_version !== 2 ||
-          typeof event.seq !== 'number' || !Number.isSafeInteger(event.seq) || event.seq < 0 ||
+          typeof event.seq !== 'number' || !Number.isSafeInteger(event.seq) || event.seq < 1 ||
           !isValidSessionId(event.sessionId) ||
           !(event.state === null || VALID_STATES.includes(event.state))) {
         return
       }
-      if (event.seq < coveredSeq) return
+      if (streamSessionId !== null && event.sessionId !== streamSessionId) return
+      if (event.seq <= coveredSeq) return
+      streamSessionId = event.sessionId
       coveredSeq = event.seq
       completedTurns.clear()
-      resetTurns()
       if (!sessionActive) {
         sessionActive = true
         reportSession(event.sessionId, helloCwd, undefined, event.seq)
@@ -260,56 +244,51 @@ export function createTranslator(options) {
       return
     }
     if (event.schema_version !== 2) return
-    if (typeof event.seq !== 'number' || !Number.isFinite(event.seq)) return
-    if (event.seq <= coveredSeq) return
+    if (typeof event.seq !== 'number' || !Number.isSafeInteger(event.seq)) return
+    if (!isValidSessionId(event.sessionId)) return
+    if (event.type === 'session_started') {
+      if (streamSessionId !== null && event.sessionId !== streamSessionId) return
+    } else if (event.sessionId !== streamSessionId) {
+      return
+    }
+    if (event.seq !== coveredSeq + 1) return
     coveredSeq = event.seq
+    if (event.type === 'session_started' && streamSessionId === null) {
+      streamSessionId = event.sessionId
+    }
     if (event.type !== 'state_changed' && pendingState) flushState()
     switch (event.type) {
       case 'session_started':
         completedTurns.clear()
-        resetTurns()
         sessionActive = true
         reportSession(event.sessionId, event.cwd, event.model, event.seq)
         break
       case 'session_ready':
-        admissionBlocker = null
         turnEvent(event, [])
         break
       case 'session_ended':
         sessionActive = false
-        resetTurns()
         run(['pane', 'release-agent', paneId, '--source', source, '--agent', agent,
           '--seq', String(nextSeq(event.seq))])
         break
       case 'prompt_queued':
-        // Accepted from the contract, but herdr has no report for it.
-        admissionBlocker = null
-        queuedTurns.add(event.turnId)
+      case 'released_session':
+      case 'hours_paywall':
+      case 'admission_error':
+      case 'session_expired_error':
+      case 'admission_dismissed':
+        // Accepted from the contract, but herdr has no report for them;
+        // core-emitted state_changed carries the blocked/idle state.
         break
       case 'prompt_accepted':
-        admissionBlocker = null
-        openTurns.add(event.turnId)
-        turnEvent(event, ['--turn-id', String(event.turnId ?? '')])
-        break
       case 'turn_started':
-        admissionBlocker = null
-        queuedTurns.delete(event.turnId)
-        openTurns.add(event.turnId)
+      case 'turn_resumed':
         turnEvent(event, ['--turn-id', String(event.turnId ?? '')])
         break
       case 'turn_blocked':
-        blockedTurns.add(event.turnId)
         turnEvent(event, ['--turn-id', String(event.turnId ?? ''), '--kind', String(event.kind ?? '')])
         break
-      case 'turn_resumed':
-        admissionBlocker = null
-        blockedTurns.delete(event.turnId)
-        turnEvent(event, ['--turn-id', String(event.turnId ?? '')])
-        break
       case 'turn_completed': {
-        openTurns.delete(event.turnId)
-        blockedTurns.delete(event.turnId)
-        queuedTurns.delete(event.turnId)
         if (completedTurns.has(event.turnId)) return
         completedTurns.add(event.turnId)
         turnEvent(event, ['--turn-id', String(event.turnId ?? ''),
@@ -318,15 +297,6 @@ export function createTranslator(options) {
       }
       case 'state_changed':
         reportState(event.state, event.seq)
-        break
-      case 'released_session':
-      case 'hours_paywall':
-      case 'admission_error':
-      case 'session_expired_error':
-        if (ADMISSION_BLOCKERS.has(event.type)) admissionBlocker = event.type
-        break
-      case 'admission_dismissed':
-        admissionBlocker = null
         break
       default:
         break
