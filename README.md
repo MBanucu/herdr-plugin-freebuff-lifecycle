@@ -74,7 +74,7 @@ followed by a snapshot and then v2 events. Every v2 event carries
 
 ```json
 {"type":"lifecycle_hello","version":1,"supported_versions":[1,2],"context":{"paneId":"wG:p29"},"pid":1234,"cwd":"/work"}
-{"type":"lifecycle_snapshot","schema_version":2,"seq":6,"sessionId":"s1","state":"working"}
+{"type":"lifecycle_snapshot","schema_version":2,"seq":6,"sessionId":"s1","state":"working","model":"m-9a7e098cc1"}
 {"type":"prompt_accepted","schema_version":2,"seq":7,"ts":1766275200300,"sessionId":"s1","turnId":"t-2"}
 {"type":"state_changed","schema_version":2,"seq":8,"ts":1766275200400,"sessionId":"s1","state":"working"}
 ```
@@ -88,8 +88,9 @@ sequence. The stream `sessionId` is established by a valid snapshot (or by
 carry a valid `sessionId` matching it, and a snapshot with a conflicting
 `sessionId` is ignored. Because v2 does not repeat `session_started`, a
 snapshot with no active session reports the pane session from
-`snapshot.sessionId` and the hello `cwd` (no `--model` is invented; the
-lifecycle env wrapper is kept when the socket path is known). A valid
+`snapshot.sessionId` and the hello `cwd`, and passes `snapshot.model` as
+`--model` when it is a non-empty string (a missing or invalid model is
+omitted; the lifecycle env wrapper is kept when the socket path is known). A valid
 snapshot `state` is reported through the coalesced `report-agent` path so
 a reconnect restores the visible state. Snapshot-covered turns do not emit
 turn events. A reconnect repeats hello and sends a fresh snapshot.
@@ -108,11 +109,11 @@ crashing. Duplicate `turn_completed` suppression still applies. Closing the
 stream still releases an active agent.
 
 The reference contract is Freebuff commit
-`6dfa559bbb74c384e467e2157fe484bff841b36e` on `variant/freebuff-lifecycle`
-(`docs/lifecycle-events-v2.md`, golden fixture revision 3). The golden
+`1f6d8997ba6094fbba27d841685ad73e3740c254` on `variant/freebuff-lifecycle`
+(`docs/lifecycle-events-v2.md`, golden fixture revision 4). The golden
 fixture is copied byte-for-byte into
 `test/fixtures/lifecycle-v2.golden.json`; its checksum is
-`sha256:54dc83bdb9aa438b4baa421c7d533ab903acb8adee375ffeadaa818303b953be`.
+`sha256:e872dfd17b0510dc3bea74dad1dc55a8741fc17e61a43f6e9a7b2808977b80ae`.
 
 A stream whose first line is not a valid `lifecycle_hello` with a pane id
 is dropped. The herdr binary comes from the consumer's own
@@ -194,12 +195,12 @@ they are restarted.
 - **Pane mapping is explicit.** The hello must carry the correct pane
   id; a wrong id reports state onto the wrong pane. The in-process adapter
   cannot get this wrong.
-- **v2 coverage is partial.** Permission and auth turn blocks are not
-  emitted by Freebuff yet (only `question` blocks are). At fixture revision
-  3, `lifecycle_snapshot` and `lifecycle_hello` carry no model. Every v2
-  `report-agent-session` therefore omits `--model`, including first connect
-  and reconnect, and a restored v2 session does not keep a selected model.
-  Model switches remain v1-only.
+- **v2 coverage is partial.** Permission and auth blocks are not
+  emitted by Freebuff yet (only `question` blocks are). Since fixture
+  revision 4, `lifecycle_snapshot` carries an optional `model`. A v2
+  `report-agent-session` resumes with the snapshot model when present and
+  omits `--model` when absent, on first connect and reconnect. Model
+  switches remain v1-only.
 - Unix sockets only in this prototype (Linux/macOS/Termux Android); Windows
   would need the named-pipe equivalent. On Termux the plugin actions use the
   Termux `node` and `npm` binaries and unmodified Termux bash panes start the
@@ -235,12 +236,13 @@ validation (including `--model`/`--cwd` forwarding and the lifecycle env
 wrapper), herdr failure isolation, two concurrent streams mapped by hello
 pane with malformed lines ignored and disconnect release, invalid-hello
 rejection, and a fake herdr executable recording argv and environment. They
-also verify the copied v2 golden fixture (`schema_version` 2, revision >= 3,
+also verify the copied v2 golden fixture (`schema_version` 2, revision >= 4,
 checksum), replay every fixture sequence through the v2 translator with
 monotonic reported `--seq`, valid `--state` values, duplicate
 `turn_completed` suppression and a final release, cover the v2 snapshot
 reconnect path (session re-established from snapshot plus hello cwd, covered
-events ignored, tail applied), v2 disconnect/reconnect, strict v2 sequence
+events ignored, tail applied), snapshot model forwarding and omission on
+connect and reconnect, v2 disconnect/reconnect, strict v2 sequence
 progression (fractional, forward-gap, duplicate, and out-of-order seqs
 ignored), and v2 sessionId validation (missing/invalid/mismatched event
 sessionId and conflicting snapshot sessionId rejected), and check that

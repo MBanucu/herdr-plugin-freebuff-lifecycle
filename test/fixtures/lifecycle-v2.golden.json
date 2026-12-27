@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "fixture_revision": 3,
+  "fixture_revision": 4,
   "invariants": [
     "schema_version is 2 on every event",
     "seq starts at 1 and increases by exactly 1",
@@ -881,7 +881,8 @@
         "schema_version": 2,
         "seq": 11,
         "sessionId": "s-golden",
-        "state": "idle"
+        "state": "idle",
+        "model": "m-9a7e098cc1"
       }
     },
     "admission_dismiss": {
@@ -1044,5 +1045,5 @@
       }
     }
   },
-  "checksum": "sha256:54dc83bdb9aa438b4baa421c7d533ab903acb8adee375ffeadaa818303b953be"
+  "checksum": "sha256:e872dfd17b0510dc3bea74dad1dc55a8741fc17e61a43f6e9a7b2808977b80ae"
 }

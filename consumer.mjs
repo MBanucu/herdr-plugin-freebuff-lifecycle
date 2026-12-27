@@ -238,7 +238,12 @@ export function createTranslator(options) {
       completedTurns.clear()
       if (!sessionActive) {
         sessionActive = true
-        reportSession(event.sessionId, helloCwd, undefined, event.seq)
+        // Optional snapshot model: only a non-empty string is used; any
+        // other present value is ignored, and a missing model is omitted.
+        const snapshotModel = typeof event.model === 'string' && event.model.length > 0
+          ? event.model
+          : undefined
+        reportSession(event.sessionId, helloCwd, snapshotModel, event.seq)
       }
       if (event.state !== null) reportState(event.state, event.seq)
       return

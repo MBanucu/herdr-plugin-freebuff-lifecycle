@@ -207,11 +207,11 @@ const fixture = JSON.parse(readFileSync(new URL('./fixtures/lifecycle-v2.golden.
 
 test('v2 golden fixture matches contract revision and checksum', () => {
   assert.equal(fixture.schema_version, 2)
-  assert.ok(fixture.fixture_revision >= 3)
+  assert.ok(fixture.fixture_revision >= 4)
   const { checksum, ...body } = fixture
   const digest = createHash('sha256').update(JSON.stringify(body)).digest('hex')
   assert.equal(checksum, `sha256:${digest}`)
-  assert.equal(checksum, 'sha256:54dc83bdb9aa438b4baa421c7d533ab903acb8adee375ffeadaa818303b953be')
+  assert.equal(checksum, 'sha256:e872dfd17b0510dc3bea74dad1dc55a8741fc17e61a43f6e9a7b2808977b80ae')
 })
 
 test('every v2 golden sequence replays to monotonic herdr reports with duplicate suppression', () => {
@@ -293,6 +293,49 @@ test('v2 snapshot reconnect reports session and state, ignores covered events, a
     ['turn_completed', 't-2'],
   ])
   assert.equal(calls.at(-1).args[1], 'release-agent')
+})
+
+test('v2 snapshot model is passed to report-agent-session on connect and reconnect', async () => {
+  const { calls, exec } = recorder()
+  await withServer({ exec, coalesceMs: 1, seqSeed: 0 }, async (socketPath) => {
+    const hello = '{"type":"lifecycle_hello","version":1,"supported_versions":[1,2],"context":{"paneId":"wM:p1"},"pid":9,"cwd":"/repo"}'
+    await sendLines(socketPath, [
+      hello,
+      JSON.stringify({ type: 'lifecycle_snapshot', schema_version: 2, seq: 6,
+        sessionId: 's-golden', state: 'working', model: 'm-9a7e098cc1' }),
+    ])
+    await sleep(20)
+    await sendLines(socketPath, [
+      hello,
+      JSON.stringify({ type: 'lifecycle_snapshot', schema_version: 2, seq: 8,
+        sessionId: 's-golden', state: 'idle', model: 'm-9a7e098cc1' }),
+    ])
+    await sleep(20)
+  })
+  const sessions = calls.filter((c) => c.args[1] === 'report-agent-session')
+  assert.equal(sessions.length, 2)
+  for (const s of sessions) {
+    const argv = s.args.slice(s.args.indexOf('--') + 1)
+    assert.deepEqual(argv, ['freebuff', '--continue', 's-golden', '--cwd', '/repo',
+      '--model', 'm-9a7e098cc1'])
+  }
+})
+
+test('v2 snapshot without a model or with an invalid model omits --model', () => {
+  for (const model of [undefined, null, 42, '', { id: 'm-1' }]) {
+    const { calls, exec } = recorder()
+    const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true,
+      cwd: '/repo', coalesceMs: 1 })
+    const snapshot = { type: 'lifecycle_snapshot', schema_version: 2, seq: 1,
+      sessionId: 's1', state: 'working' }
+    if (model !== undefined) snapshot.model = model
+    t.handleEvent(snapshot)
+    const sessions = calls.filter((c) => c.args[1] === 'report-agent-session')
+    assert.equal(sessions.length, 1, String(model))
+    const argv = sessions[0].args.slice(sessions[0].args.indexOf('--') + 1)
+    assert.deepEqual(argv, ['freebuff', '--continue', 's1', '--cwd', '/repo'], String(model))
+    assert.ok(!sessions[0].args.includes('--model'), String(model))
+  }
 })
 
 test('v2 disconnect releases the agent and a reconnect snapshot resumes at seq + 1', async () => {
