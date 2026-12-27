@@ -140,11 +140,14 @@ not a granular admission blocker. The watchdog never infers a recovery
 action from snapshot state, including `state: "blocked"`; it only reacts to
 granular v2 blocker facts after the snapshot.
 
-**Opt-out:** `FREEBUFF_LIFECYCLE_RECOVERY=0` disables recovery for the server
-(default enabled). The translator and server also accept `recovery: false`
-for tests and embedded use. Use it where herdr core also auto-recovers, so
-only one owner presses Enter. The server reads the variable from its
-environment (`options.env` when provided, otherwise `process.env`).
+**Default off:** recovery is disabled unless it is explicitly enabled.
+Enable it with `FREEBUFF_LIFECYCLE_RECOVERY=1` in the server environment
+(or `recovery: true` for the translator and server options). Explicit
+`recovery: false` always disables it, and `FREEBUFF_LIFECYCLE_RECOVERY=0`
+(or any value other than `1`, or an unset variable) leaves it off. Enable
+it only where herdr core does not own Freebuff recovery, so only one owner
+presses Enter. The server reads the variable from its environment
+(`options.env` when provided, otherwise `process.env`).
 
 The reference contract is Freebuff commit
 `1f6d8997ba6094fbba27d841685ad73e3740c254` on `variant/freebuff-lifecycle`
@@ -233,7 +236,7 @@ they are restarted.
 - **Pane mapping is explicit.** The hello must carry the correct pane
   id; a wrong id reports state onto the wrong pane. The in-process adapter
   cannot get this wrong.
--   **v2 coverage is partial.** Permission and auth blocks are not
+- **v2 coverage is partial.** Permission and auth blocks are not
   emitted by Freebuff yet (only `question` blocks are). Since fixture
   revision 4, `lifecycle_snapshot` carries an optional `model`. A v2
   `report-agent-session` resumes with the snapshot model when present and

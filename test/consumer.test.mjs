@@ -220,7 +220,7 @@ test('every v2 golden sequence replays to monotonic herdr reports with duplicate
     const { calls, exec } = recorder()
     const t = createTranslator({
       paneId: 'wG:p1', exec, seqSeed: 0, v2: true, cwd: '/repo',
-      socketPath: '/state/lifecycle.sock', coalesceMs: 1,
+      socketPath: '/state/lifecycle.sock', coalesceMs: 1, recovery: true,
     })
     for (const event of sequence.events) {
       assert.doesNotThrow(() => t.handleEvent(event), name)
@@ -519,7 +519,7 @@ const sendKeys = (calls) => calls.filter(isSendKeys).map((c) => c.args)
 
 test('v2 released_session sends one enter per new blocker episode', async () => {
   const { calls, exec } = recorder()
-  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, coalesceMs: 1 })
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, coalesceMs: 1, recovery: true })
   t.handleEvent(v2Snapshot(1, 's1'))
   t.handleEvent(v2Event('released_session', 2, 's1'))
   t.handleEvent(v2Event('released_session', 3, 's1'))
@@ -536,7 +536,7 @@ test('v2 released_session sends one enter per new blocker episode', async () => 
 
 test('v2 hours_paywall sends enter then a second enter after recoveryDelayMs', async () => {
   const { calls, exec } = recorder()
-  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 30 })
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 30, recovery: true })
   t.handleEvent(v2Snapshot(1, 's1'))
   t.handleEvent(v2Event('hours_paywall', 2, 's1'))
   t.handleEvent(v2Event('hours_paywall', 3, 's1')) // duplicate suppressed
@@ -565,7 +565,7 @@ test('v2 clearing, dismissal, new snapshot and close cancel the pending second e
   ]
   for (const [name, clearEvent] of cases) {
     const { calls, exec } = recorder()
-    const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 30 })
+    const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 30, recovery: true })
     t.handleEvent(v2Snapshot(1, 's1'))
     t.handleEvent(v2Event('hours_paywall', 2, 's1'))
     t.handleEvent(clearEvent(3))
@@ -575,7 +575,7 @@ test('v2 clearing, dismissal, new snapshot and close cancel the pending second e
   }
   // close() cancels the pending second enter too.
   const { calls, exec } = recorder()
-  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 30 })
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 30, recovery: true })
   t.handleEvent(v2Snapshot(1, 's1'))
   t.handleEvent(v2Event('hours_paywall', 2, 's1'))
   t.close()
@@ -586,7 +586,7 @@ test('v2 clearing, dismissal, new snapshot and close cancel the pending second e
 test('v2 admission_error and session_expired_error send no keys but keep blocker tracking', async () => {
   for (const type of ['admission_error', 'session_expired_error']) {
     const { calls, exec } = recorder()
-    const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 10 })
+    const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 10, recovery: true })
     t.handleEvent(v2Snapshot(1, 's1'))
     t.handleEvent(v2Event(type, 2, 's1'))
     t.handleEvent(v2Event(type, 3, 's1'))
@@ -603,7 +603,7 @@ test('v2 admission_error and session_expired_error send no keys but keep blocker
 
 test('v2 snapshot-only blocked state never triggers recovery', async () => {
   const { calls, exec } = recorder()
-  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 10 })
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 10, recovery: true })
   t.handleEvent(v2Snapshot(1, 's1', 'blocked'))
   t.handleEvent(v2Snapshot(2, 's1', 'blocked'))
   await sleep(40)
@@ -611,11 +611,15 @@ test('v2 snapshot-only blocked state never triggers recovery', async () => {
   t.close()
 })
 
-test('v2 recovery can be disabled by option or FREEBUFF_LIFECYCLE_RECOVERY=0', async () => {
-  for (const options of [
-    { recovery: false },
-    { env: { FREEBUFF_LIFECYCLE_RECOVERY: '0', PATH: '/bin' } },
-  ]) {
+test('v2 recovery is off by default and only enabled explicitly', async () => {
+  const cases = [
+    ['env unset', { env: { PATH: '/bin' } }],
+    ['env 0', { env: { FREEBUFF_LIFECYCLE_RECOVERY: '0', PATH: '/bin' } }],
+    ['env other value', { env: { FREEBUFF_LIFECYCLE_RECOVERY: 'yes', PATH: '/bin' } }],
+    ['explicit option false despite env 1', {
+      recovery: false, env: { FREEBUFF_LIFECYCLE_RECOVERY: '1', PATH: '/bin' } }],
+  ]
+  for (const [name, options] of cases) {
     const { calls, exec } = recorder()
     const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 10, ...options })
     t.handleEvent(v2Snapshot(1, 's1'))
@@ -623,26 +627,42 @@ test('v2 recovery can be disabled by option or FREEBUFF_LIFECYCLE_RECOVERY=0', a
     t.handleEvent(v2Event('admission_dismissed', 3, 's1'))
     t.handleEvent(v2Event('hours_paywall', 4, 's1'))
     await sleep(30)
-    assert.equal(sendKeys(calls).length, 0)
+    assert.equal(sendKeys(calls).length, 0, name)
     t.close()
   }
-  const { calls, exec } = recorder()
-  await withServer({ exec, coalesceMs: 1, seqSeed: 0, recoveryDelayMs: 10,
-    env: { FREEBUFF_LIFECYCLE_RECOVERY: '0', PATH: '/bin' } }, async (socketPath) => {
-    await sendLines(socketPath, [
-      '{"type":"lifecycle_hello","version":1,"supported_versions":[1,2],"context":{"paneId":"wD:p1"},"pid":1,"cwd":"/repo"}',
-      JSON.stringify(v2Snapshot(1, 's1')),
-      JSON.stringify(v2Event('hours_paywall', 2, 's1')),
-      JSON.stringify(v2Event('hours_paywall', 3, 's1')),
-    ])
-    await sleep(40)
-  })
-  assert.equal(calls.filter(isSendKeys).length, 0)
+  // Translator enabled by env 1.
+  {
+    const { calls, exec } = recorder()
+    const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 10,
+      env: { FREEBUFF_LIFECYCLE_RECOVERY: '1', PATH: '/bin' } })
+    t.handleEvent(v2Snapshot(1, 's1'))
+    t.handleEvent(v2Event('released_session', 2, 's1'))
+    assert.deepEqual(sendKeys(calls), [['agent', 'send-keys', 'w2:p1', 'enter']])
+    t.close()
+  }
+  // Server env unset sends no keys; server env 1 enables recovery.
+  for (const [name, env, expected] of [
+    ['server env unset', { PATH: '/bin' }, 0],
+    ['server env 0', { FREEBUFF_LIFECYCLE_RECOVERY: '0', PATH: '/bin' }, 0],
+    ['server env 1', { FREEBUFF_LIFECYCLE_RECOVERY: '1', PATH: '/bin' }, 1],
+  ]) {
+    const { calls, exec } = recorder()
+    await withServer({ exec, coalesceMs: 1, seqSeed: 0, recoveryDelayMs: 10, env }, async (socketPath) => {
+      await sendLines(socketPath, [
+        '{"type":"lifecycle_hello","version":1,"supported_versions":[1,2],"context":{"paneId":"wD:p1"},"pid":1,"cwd":"/repo"}',
+        JSON.stringify(v2Snapshot(1, 's1')),
+        JSON.stringify(v2Event('released_session', 2, 's1')),
+        JSON.stringify(v2Event('hours_paywall', 3, 's1')),
+      ])
+      await sleep(40)
+    })
+    assert.equal(calls.filter(isSendKeys).length, expected, name)
+  }
 })
 
 test('v1 ignores admission-like facts and sends no recovery keys', async () => {
   const { calls, exec } = recorder()
-  const t = createTranslator({ paneId: 'w1:p1', exec, seqSeed: 0, coalesceMs: 1, recoveryDelayMs: 10 })
+  const t = createTranslator({ paneId: 'w1:p1', exec, seqSeed: 0, coalesceMs: 1, recoveryDelayMs: 10, recovery: true })
   t.handleEvent({ type: 'session_started', seq: 1, sessionId: 's1', cwd: '/repo' })
   const types = ['released_session', 'hours_paywall', 'admission_error',
     'session_expired_error', 'admission_dismissed']
@@ -656,7 +676,7 @@ test('v1 ignores admission-like facts and sends no recovery keys', async () => {
 
 test('v2 recovery calls use argv arrays with scrubbed env and isolate failures', async () => {
   const { calls, exec } = recorder()
-  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true,
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recovery: true,
     env: { LD_PRELOAD: '/musl.so', PATH: '/bin' }, recoveryDelayMs: 10 })
   t.handleEvent(v2Snapshot(1, 's1'))
   t.handleEvent(v2Event('released_session', 2, 's1'))
@@ -675,7 +695,7 @@ test('v2 recovery calls use argv arrays with scrubbed env and isolate failures',
   ]
   for (const failing of failingExecs) {
     const t2 = createTranslator({ paneId: 'w2:p2', exec: failing, seqSeed: 0, v2: true,
-      coalesceMs: 1, recoveryDelayMs: 10 })
+      coalesceMs: 1, recoveryDelayMs: 10, recovery: true })
     t2.handleEvent(v2Snapshot(1, 's1'))
     assert.doesNotThrow(() => t2.handleEvent(v2Event('released_session', 2, 's1')))
     assert.doesNotThrow(() => t2.handleEvent(v2Event('admission_dismissed', 3, 's1')))
