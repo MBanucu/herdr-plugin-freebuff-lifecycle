@@ -18,6 +18,7 @@ const VALID_STATES = ['idle', 'working', 'blocked']
 const DEFAULT_SOURCE = 'freebuff'
 const DEFAULT_AGENT = 'freebuff'
 const DEFAULT_COALESCE_MS = 10
+const DEFAULT_RECOVERY_DELAY_MS = 500
 const RESUME_COMMAND = 'freebuff'
 // herdr's resume-argv rules (verified against herdr 0.9.5): starts with a
 // plain command name (no path separators), no apostrophes or control
@@ -117,6 +118,13 @@ export function createTranslator(options) {
   const v2 = options.v2 === true || options.protocol === 'v2'
   const helloCwd = typeof options.cwd === 'string' ? options.cwd : undefined
   const childEnv = scrubEnv(options.env ?? process.env)
+  const recoveryDelayMs = typeof options.recoveryDelayMs === 'number' &&
+    Number.isFinite(options.recoveryDelayMs) && options.recoveryDelayMs >= 0
+    ? options.recoveryDelayMs
+    : DEFAULT_RECOVERY_DELAY_MS
+  const recoveryEnabled = typeof options.recovery === 'boolean'
+    ? options.recovery
+    : childEnv.FREEBUFF_LIFECYCLE_RECOVERY !== '0'
 
   const completedTurns = new Set()
   // Last v2 sequence already covered by a snapshot or applied event.
@@ -132,6 +140,9 @@ export function createTranslator(options) {
   let sessionActive = false
   let pendingState = null
   let stateTimer = null
+  let admissionBlocker = null
+  let recoveryTimer = null
+  let closed = false
 
   const nextSeq = (eventSeq) => {
     const seq = Math.max(typeof eventSeq === 'number' ? eventSeq : 0, lastSeq + 1)
@@ -145,6 +156,58 @@ export function createTranslator(options) {
       if (result && typeof result.then === 'function') result.then(() => {}, () => {})
     } catch {
       // Failure isolation.
+    }
+  }
+
+  const sendEnter = () => run(['agent', 'send-keys', paneId, 'enter'])
+
+  const clearRecoveryTimer = () => {
+    if (recoveryTimer !== null) clearTimeout(recoveryTimer)
+    recoveryTimer = null
+  }
+
+  const clearAdmissionBlocker = () => {
+    admissionBlocker = null
+    clearRecoveryTimer()
+  }
+
+  const handleAdmissionFact = (type) => {
+    switch (type) {
+      case 'released_session':
+      case 'hours_paywall':
+      case 'admission_error':
+      case 'session_expired_error':
+        // Trigger recovery only on a new blocker episode.
+        if (admissionBlocker !== null) return
+        admissionBlocker = type
+        if (!recoveryEnabled) return
+        if (type === 'released_session') {
+          sendEnter()
+        } else if (type === 'hours_paywall') {
+          // First Enter opens the model picker; the second accepts the
+          // low-cost fallback only while the same paywall blocker is active.
+          sendEnter()
+          clearRecoveryTimer()
+          recoveryTimer = setTimeout(() => {
+            recoveryTimer = null
+            if (closed || admissionBlocker !== 'hours_paywall') return
+            sendEnter()
+          }, recoveryDelayMs)
+          recoveryTimer.unref?.()
+        }
+        // admission_error and session_expired_error track the blocker with
+        // no key injection.
+        return
+      case 'admission_dismissed':
+      case 'session_ready':
+      case 'prompt_accepted':
+      case 'prompt_queued':
+      case 'turn_started':
+      case 'turn_resumed':
+        clearAdmissionBlocker()
+        return
+      default:
+        return
     }
   }
 
@@ -236,6 +299,8 @@ export function createTranslator(options) {
       streamSessionId = event.sessionId
       coveredSeq = event.seq
       completedTurns.clear()
+      // A fresh snapshot replaces the blocker and any pending recovery.
+      clearAdmissionBlocker()
       if (!sessionActive) {
         sessionActive = true
         // Optional snapshot model: only a non-empty string is used; any
@@ -264,19 +329,24 @@ export function createTranslator(options) {
     if (event.type !== 'state_changed' && pendingState) flushState()
     switch (event.type) {
       case 'session_started':
+        clearAdmissionBlocker()
         completedTurns.clear()
         sessionActive = true
         reportSession(event.sessionId, event.cwd, event.model, event.seq)
         break
       case 'session_ready':
+        clearAdmissionBlocker()
         turnEvent(event, [])
         break
       case 'session_ended':
+        clearAdmissionBlocker()
         sessionActive = false
         run(['pane', 'release-agent', paneId, '--source', source, '--agent', agent,
           '--seq', String(nextSeq(event.seq))])
         break
       case 'prompt_queued':
+        clearAdmissionBlocker()
+        break
       case 'released_session':
       case 'hours_paywall':
       case 'admission_error':
@@ -284,10 +354,12 @@ export function createTranslator(options) {
       case 'admission_dismissed':
         // Accepted from the contract, but herdr has no report for them;
         // core-emitted state_changed carries the blocked/idle state.
+        handleAdmissionFact(event.type)
         break
       case 'prompt_accepted':
       case 'turn_started':
       case 'turn_resumed':
+        clearAdmissionBlocker()
         turnEvent(event, ['--turn-id', String(event.turnId ?? '')])
         break
       case 'turn_blocked':
@@ -321,6 +393,9 @@ export function createTranslator(options) {
   // Stream closed: release the agent if a session was still active, so a
   // crashed Freebuff does not leave a stale agent in the sidebar.
   function close() {
+    closed = true
+    clearRecoveryTimer()
+    admissionBlocker = null
     if (stateTimer !== null) clearTimeout(stateTimer)
     stateTimer = null
     pendingState = null
@@ -375,6 +450,8 @@ export function createConsumerServer(options = {}) {
             socketPath: options.socketPath,
             v2: Array.isArray(supported) && supported.includes(2),
             cwd: parsed.cwd,
+            recovery: options.recovery,
+            recoveryDelayMs: options.recoveryDelayMs,
           })
           continue
         }
