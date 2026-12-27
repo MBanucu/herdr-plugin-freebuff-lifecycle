@@ -122,9 +122,12 @@ export function createTranslator(options) {
     Number.isFinite(options.recoveryDelayMs) && options.recoveryDelayMs >= 0
     ? options.recoveryDelayMs
     : DEFAULT_RECOVERY_DELAY_MS
+  const recoveryEnv = childEnv.FREEBUFF_LIFECYCLE_RECOVERY
+  const recoveryEnvDisabled = typeof recoveryEnv === 'string' &&
+    (recoveryEnv === '0' || recoveryEnv.toLowerCase() === 'false')
   const recoveryEnabled = typeof options.recovery === 'boolean'
     ? options.recovery
-    : childEnv.FREEBUFF_LIFECYCLE_RECOVERY === '1'
+    : !recoveryEnvDisabled
 
   const completedTurns = new Set()
   // Last v2 sequence already covered by a snapshot or applied event.

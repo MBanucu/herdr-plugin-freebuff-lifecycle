@@ -140,14 +140,15 @@ not a granular admission blocker. The watchdog never infers a recovery
 action from snapshot state, including `state: "blocked"`; it only reacts to
 granular v2 blocker facts after the snapshot.
 
-**Default off:** recovery is disabled unless it is explicitly enabled.
-Enable it with `FREEBUFF_LIFECYCLE_RECOVERY=1` in the server environment
-(or `recovery: true` for the translator and server options). Explicit
-`recovery: false` always disables it, and `FREEBUFF_LIFECYCLE_RECOVERY=0`
-(or any value other than `1`, or an unset variable) leaves it off. Enable
-it only where herdr core does not own Freebuff recovery, so only one owner
-presses Enter. The server reads the variable from its environment
-(`options.env` when provided, otherwise `process.env`).
+**Default on:** recovery is enabled by default. Disable it with explicit
+`recovery: false` for the translator and server options (this always wins),
+or with `FREEBUFF_LIFECYCLE_RECOVERY=0` or `FREEBUFF_LIFECYCLE_RECOVERY=false`
+(case-insensitive) in the server environment when the option is omitted. An
+unset variable, `1`, or any other value keeps default recovery on, and
+explicit `recovery: true` also enables it. Keep it on only where herdr core
+does not own Freebuff recovery, so only one owner presses Enter. The server
+reads the variable from its environment (`options.env` when provided,
+otherwise `process.env`).
 
 The reference contract is Freebuff commit
 `1f6d8997ba6094fbba27d841685ad73e3740c254` on `variant/freebuff-lifecycle`
