@@ -1,0 +1,1048 @@
+{
+  "schema_version": 2,
+  "fixture_revision": 3,
+  "invariants": [
+    "schema_version is 2 on every event",
+    "seq starts at 1 and increases by exactly 1",
+    "one sessionId per stream and no event without sessionId",
+    "session_started is first and session_ended is last",
+    "every accepted turnId completes exactly once with a valid outcome",
+    "turn_blocked carries a valid kind and only applies to a started turn",
+    "turn_completed done is not emitted while a turn is blocked",
+    "state_changed is reducer-emitted and matches the projection"
+  ],
+  "state_precedence": [
+    "blocked",
+    "working",
+    "idle"
+  ],
+  "sequences": {
+    "queueing": {
+      "description": "Two prompts accepted; the second waits in the queue. State stays working while the queue drains, then returns to idle.",
+      "events": [
+        {
+          "schema_version": 2,
+          "seq": 1,
+          "ts": 1766400000000,
+          "sessionId": "s-golden",
+          "type": "session_started",
+          "cwd": "/repo"
+        },
+        {
+          "schema_version": 2,
+          "seq": 2,
+          "ts": 1766400000100,
+          "sessionId": "s-golden",
+          "type": "session_ready"
+        },
+        {
+          "schema_version": 2,
+          "seq": 3,
+          "ts": 1766400000200,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 4,
+          "ts": 1766400000300,
+          "sessionId": "s-golden",
+          "type": "prompt_accepted",
+          "turnId": "t-1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 5,
+          "ts": 1766400000400,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "working"
+        },
+        {
+          "schema_version": 2,
+          "seq": 6,
+          "ts": 1766400000500,
+          "sessionId": "s-golden",
+          "type": "turn_started",
+          "turnId": "t-1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 7,
+          "ts": 1766400000600,
+          "sessionId": "s-golden",
+          "type": "prompt_accepted",
+          "turnId": "t-2"
+        },
+        {
+          "schema_version": 2,
+          "seq": 8,
+          "ts": 1766400000700,
+          "sessionId": "s-golden",
+          "type": "prompt_queued",
+          "turnId": "t-2"
+        },
+        {
+          "schema_version": 2,
+          "seq": 9,
+          "ts": 1766400000800,
+          "sessionId": "s-golden",
+          "type": "turn_completed",
+          "turnId": "t-1",
+          "outcome": "done"
+        },
+        {
+          "schema_version": 2,
+          "seq": 10,
+          "ts": 1766400000900,
+          "sessionId": "s-golden",
+          "type": "turn_started",
+          "turnId": "t-2"
+        },
+        {
+          "schema_version": 2,
+          "seq": 11,
+          "ts": 1766400001000,
+          "sessionId": "s-golden",
+          "type": "turn_completed",
+          "turnId": "t-2",
+          "outcome": "done"
+        },
+        {
+          "schema_version": 2,
+          "seq": 12,
+          "ts": 1766400001100,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 13,
+          "ts": 1766400001200,
+          "sessionId": "s-golden",
+          "type": "session_ended",
+          "reason": "user_exit"
+        }
+      ],
+      "expected_final_state": "idle",
+      "final_snapshot": {
+        "type": "lifecycle_snapshot",
+        "schema_version": 2,
+        "seq": 13,
+        "sessionId": "s-golden",
+        "state": "idle"
+      }
+    },
+    "paywall": {
+      "description": "Hours paywall blocks the session; the next prompt on a fallback model clears the admission block and starts a turn.",
+      "events": [
+        {
+          "schema_version": 2,
+          "seq": 1,
+          "ts": 1766400000000,
+          "sessionId": "s-golden",
+          "type": "session_started",
+          "cwd": "/repo"
+        },
+        {
+          "schema_version": 2,
+          "seq": 2,
+          "ts": 1766400000100,
+          "sessionId": "s-golden",
+          "type": "session_ready"
+        },
+        {
+          "schema_version": 2,
+          "seq": 3,
+          "ts": 1766400000200,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 4,
+          "ts": 1766400000300,
+          "sessionId": "s-golden",
+          "type": "hours_paywall"
+        },
+        {
+          "schema_version": 2,
+          "seq": 5,
+          "ts": 1766400000400,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "blocked"
+        },
+        {
+          "schema_version": 2,
+          "seq": 6,
+          "ts": 1766400000500,
+          "sessionId": "s-golden",
+          "type": "prompt_accepted",
+          "turnId": "t-1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 7,
+          "ts": 1766400000600,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "working"
+        },
+        {
+          "schema_version": 2,
+          "seq": 8,
+          "ts": 1766400000700,
+          "sessionId": "s-golden",
+          "type": "turn_started",
+          "turnId": "t-1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 9,
+          "ts": 1766400000800,
+          "sessionId": "s-golden",
+          "type": "turn_completed",
+          "turnId": "t-1",
+          "outcome": "done"
+        },
+        {
+          "schema_version": 2,
+          "seq": 10,
+          "ts": 1766400000900,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 11,
+          "ts": 1766400001000,
+          "sessionId": "s-golden",
+          "type": "session_ended",
+          "reason": "user_exit"
+        }
+      ],
+      "expected_final_state": "idle",
+      "final_snapshot": {
+        "type": "lifecycle_snapshot",
+        "schema_version": 2,
+        "seq": 11,
+        "sessionId": "s-golden",
+        "state": "idle"
+      }
+    },
+    "modal_block": {
+      "description": "A started turn blocks on a permission request, resumes, and completes.",
+      "events": [
+        {
+          "schema_version": 2,
+          "seq": 1,
+          "ts": 1766400000000,
+          "sessionId": "s-golden",
+          "type": "session_started",
+          "cwd": "/repo"
+        },
+        {
+          "schema_version": 2,
+          "seq": 2,
+          "ts": 1766400000100,
+          "sessionId": "s-golden",
+          "type": "session_ready"
+        },
+        {
+          "schema_version": 2,
+          "seq": 3,
+          "ts": 1766400000200,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 4,
+          "ts": 1766400000300,
+          "sessionId": "s-golden",
+          "type": "prompt_accepted",
+          "turnId": "t-1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 5,
+          "ts": 1766400000400,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "working"
+        },
+        {
+          "schema_version": 2,
+          "seq": 6,
+          "ts": 1766400000500,
+          "sessionId": "s-golden",
+          "type": "turn_started",
+          "turnId": "t-1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 7,
+          "ts": 1766400000600,
+          "sessionId": "s-golden",
+          "type": "turn_blocked",
+          "turnId": "t-1",
+          "kind": "permission"
+        },
+        {
+          "schema_version": 2,
+          "seq": 8,
+          "ts": 1766400000700,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "blocked"
+        },
+        {
+          "schema_version": 2,
+          "seq": 9,
+          "ts": 1766400000800,
+          "sessionId": "s-golden",
+          "type": "turn_resumed",
+          "turnId": "t-1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 10,
+          "ts": 1766400000900,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "working"
+        },
+        {
+          "schema_version": 2,
+          "seq": 11,
+          "ts": 1766400001000,
+          "sessionId": "s-golden",
+          "type": "turn_completed",
+          "turnId": "t-1",
+          "outcome": "done"
+        },
+        {
+          "schema_version": 2,
+          "seq": 12,
+          "ts": 1766400001100,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 13,
+          "ts": 1766400001200,
+          "sessionId": "s-golden",
+          "type": "session_ended",
+          "reason": "user_exit"
+        }
+      ],
+      "expected_final_state": "idle",
+      "final_snapshot": {
+        "type": "lifecycle_snapshot",
+        "schema_version": 2,
+        "seq": 13,
+        "sessionId": "s-golden",
+        "state": "idle"
+      }
+    },
+    "release": {
+      "description": "Released-session modal blocks the session and the stream ends with session_ended.",
+      "events": [
+        {
+          "schema_version": 2,
+          "seq": 1,
+          "ts": 1766400000000,
+          "sessionId": "s-golden",
+          "type": "session_started",
+          "cwd": "/repo"
+        },
+        {
+          "schema_version": 2,
+          "seq": 2,
+          "ts": 1766400000100,
+          "sessionId": "s-golden",
+          "type": "session_ready"
+        },
+        {
+          "schema_version": 2,
+          "seq": 3,
+          "ts": 1766400000200,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 4,
+          "ts": 1766400000300,
+          "sessionId": "s-golden",
+          "type": "released_session"
+        },
+        {
+          "schema_version": 2,
+          "seq": 5,
+          "ts": 1766400000400,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "blocked"
+        },
+        {
+          "schema_version": 2,
+          "seq": 6,
+          "ts": 1766400000500,
+          "sessionId": "s-golden",
+          "type": "session_ended",
+          "reason": "session_released"
+        }
+      ],
+      "expected_final_state": "idle",
+      "final_snapshot": {
+        "type": "lifecycle_snapshot",
+        "schema_version": 2,
+        "seq": 6,
+        "sessionId": "s-golden",
+        "state": "idle"
+      }
+    },
+    "retry": {
+      "description": "Admission error blocks; the retried turn fails with outcome error; a second turn succeeds.",
+      "events": [
+        {
+          "schema_version": 2,
+          "seq": 1,
+          "ts": 1766400000000,
+          "sessionId": "s-golden",
+          "type": "session_started",
+          "cwd": "/repo"
+        },
+        {
+          "schema_version": 2,
+          "seq": 2,
+          "ts": 1766400000100,
+          "sessionId": "s-golden",
+          "type": "session_ready"
+        },
+        {
+          "schema_version": 2,
+          "seq": 3,
+          "ts": 1766400000200,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 4,
+          "ts": 1766400000300,
+          "sessionId": "s-golden",
+          "type": "admission_error"
+        },
+        {
+          "schema_version": 2,
+          "seq": 5,
+          "ts": 1766400000400,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "blocked"
+        },
+        {
+          "schema_version": 2,
+          "seq": 6,
+          "ts": 1766400000500,
+          "sessionId": "s-golden",
+          "type": "prompt_accepted",
+          "turnId": "t-1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 7,
+          "ts": 1766400000600,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "working"
+        },
+        {
+          "schema_version": 2,
+          "seq": 8,
+          "ts": 1766400000700,
+          "sessionId": "s-golden",
+          "type": "turn_started",
+          "turnId": "t-1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 9,
+          "ts": 1766400000800,
+          "sessionId": "s-golden",
+          "type": "turn_completed",
+          "turnId": "t-1",
+          "outcome": "error"
+        },
+        {
+          "schema_version": 2,
+          "seq": 10,
+          "ts": 1766400000900,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 11,
+          "ts": 1766400001000,
+          "sessionId": "s-golden",
+          "type": "prompt_accepted",
+          "turnId": "t-2"
+        },
+        {
+          "schema_version": 2,
+          "seq": 12,
+          "ts": 1766400001100,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "working"
+        },
+        {
+          "schema_version": 2,
+          "seq": 13,
+          "ts": 1766400001200,
+          "sessionId": "s-golden",
+          "type": "turn_started",
+          "turnId": "t-2"
+        },
+        {
+          "schema_version": 2,
+          "seq": 14,
+          "ts": 1766400001300,
+          "sessionId": "s-golden",
+          "type": "turn_completed",
+          "turnId": "t-2",
+          "outcome": "done"
+        },
+        {
+          "schema_version": 2,
+          "seq": 15,
+          "ts": 1766400001400,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 16,
+          "ts": 1766400001500,
+          "sessionId": "s-golden",
+          "type": "session_ended",
+          "reason": "user_exit"
+        }
+      ],
+      "expected_final_state": "idle",
+      "final_snapshot": {
+        "type": "lifecycle_snapshot",
+        "schema_version": 2,
+        "seq": 16,
+        "sessionId": "s-golden",
+        "state": "idle"
+      }
+    },
+    "cancellation": {
+      "description": "A started turn is cancelled before it finishes.",
+      "events": [
+        {
+          "schema_version": 2,
+          "seq": 1,
+          "ts": 1766400000000,
+          "sessionId": "s-golden",
+          "type": "session_started",
+          "cwd": "/repo"
+        },
+        {
+          "schema_version": 2,
+          "seq": 2,
+          "ts": 1766400000100,
+          "sessionId": "s-golden",
+          "type": "session_ready"
+        },
+        {
+          "schema_version": 2,
+          "seq": 3,
+          "ts": 1766400000200,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 4,
+          "ts": 1766400000300,
+          "sessionId": "s-golden",
+          "type": "prompt_accepted",
+          "turnId": "t-1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 5,
+          "ts": 1766400000400,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "working"
+        },
+        {
+          "schema_version": 2,
+          "seq": 6,
+          "ts": 1766400000500,
+          "sessionId": "s-golden",
+          "type": "turn_started",
+          "turnId": "t-1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 7,
+          "ts": 1766400000600,
+          "sessionId": "s-golden",
+          "type": "turn_completed",
+          "turnId": "t-1",
+          "outcome": "cancelled"
+        },
+        {
+          "schema_version": 2,
+          "seq": 8,
+          "ts": 1766400000700,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 9,
+          "ts": 1766400000800,
+          "sessionId": "s-golden",
+          "type": "session_ended",
+          "reason": "user_exit"
+        }
+      ],
+      "expected_final_state": "idle",
+      "final_snapshot": {
+        "type": "lifecycle_snapshot",
+        "schema_version": 2,
+        "seq": 9,
+        "sessionId": "s-golden",
+        "state": "idle"
+      }
+    },
+    "queued_cancel": {
+      "description": "A queued turn is withdrawn before it starts and completes as cancelled; the active turn continues.",
+      "events": [
+        {
+          "schema_version": 2,
+          "seq": 1,
+          "ts": 1766400000000,
+          "sessionId": "s-golden",
+          "type": "session_started",
+          "cwd": "/repo"
+        },
+        {
+          "schema_version": 2,
+          "seq": 2,
+          "ts": 1766400000100,
+          "sessionId": "s-golden",
+          "type": "session_ready"
+        },
+        {
+          "schema_version": 2,
+          "seq": 3,
+          "ts": 1766400000200,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 4,
+          "ts": 1766400000300,
+          "sessionId": "s-golden",
+          "type": "prompt_accepted",
+          "turnId": "t-1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 5,
+          "ts": 1766400000400,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "working"
+        },
+        {
+          "schema_version": 2,
+          "seq": 6,
+          "ts": 1766400000500,
+          "sessionId": "s-golden",
+          "type": "turn_started",
+          "turnId": "t-1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 7,
+          "ts": 1766400000600,
+          "sessionId": "s-golden",
+          "type": "prompt_accepted",
+          "turnId": "t-2"
+        },
+        {
+          "schema_version": 2,
+          "seq": 8,
+          "ts": 1766400000700,
+          "sessionId": "s-golden",
+          "type": "prompt_queued",
+          "turnId": "t-2"
+        },
+        {
+          "schema_version": 2,
+          "seq": 9,
+          "ts": 1766400000800,
+          "sessionId": "s-golden",
+          "type": "turn_completed",
+          "turnId": "t-2",
+          "outcome": "cancelled"
+        },
+        {
+          "schema_version": 2,
+          "seq": 10,
+          "ts": 1766400000900,
+          "sessionId": "s-golden",
+          "type": "turn_blocked",
+          "turnId": "t-1",
+          "kind": "question"
+        },
+        {
+          "schema_version": 2,
+          "seq": 11,
+          "ts": 1766400001000,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "blocked"
+        },
+        {
+          "schema_version": 2,
+          "seq": 12,
+          "ts": 1766400001100,
+          "sessionId": "s-golden",
+          "type": "turn_resumed",
+          "turnId": "t-1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 13,
+          "ts": 1766400001200,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "working"
+        },
+        {
+          "schema_version": 2,
+          "seq": 14,
+          "ts": 1766400001300,
+          "sessionId": "s-golden",
+          "type": "turn_completed",
+          "turnId": "t-1",
+          "outcome": "done"
+        },
+        {
+          "schema_version": 2,
+          "seq": 15,
+          "ts": 1766400001400,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 16,
+          "ts": 1766400001500,
+          "sessionId": "s-golden",
+          "type": "session_ended",
+          "reason": "user_exit"
+        }
+      ],
+      "expected_final_state": "idle",
+      "final_snapshot": {
+        "type": "lifecycle_snapshot",
+        "schema_version": 2,
+        "seq": 16,
+        "sessionId": "s-golden",
+        "state": "idle"
+      }
+    },
+    "cancellation_while_blocked": {
+      "description": "A blocked turn is cancelled while waiting for the user; the outcome is cancelled, not done.",
+      "events": [
+        {
+          "schema_version": 2,
+          "seq": 1,
+          "ts": 1766400000000,
+          "sessionId": "s-golden",
+          "type": "session_started",
+          "cwd": "/repo",
+          "model": "m-9a7e098cc1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 2,
+          "ts": 1766400000100,
+          "sessionId": "s-golden",
+          "type": "session_ready"
+        },
+        {
+          "schema_version": 2,
+          "seq": 3,
+          "ts": 1766400000200,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 4,
+          "ts": 1766400000300,
+          "sessionId": "s-golden",
+          "type": "prompt_accepted",
+          "turnId": "t-1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 5,
+          "ts": 1766400000400,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "working"
+        },
+        {
+          "schema_version": 2,
+          "seq": 6,
+          "ts": 1766400000500,
+          "sessionId": "s-golden",
+          "type": "turn_started",
+          "turnId": "t-1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 7,
+          "ts": 1766400000600,
+          "sessionId": "s-golden",
+          "type": "turn_blocked",
+          "turnId": "t-1",
+          "kind": "question"
+        },
+        {
+          "schema_version": 2,
+          "seq": 8,
+          "ts": 1766400000700,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "blocked"
+        },
+        {
+          "schema_version": 2,
+          "seq": 9,
+          "ts": 1766400000800,
+          "sessionId": "s-golden",
+          "type": "turn_completed",
+          "turnId": "t-1",
+          "outcome": "cancelled"
+        },
+        {
+          "schema_version": 2,
+          "seq": 10,
+          "ts": 1766400000900,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 11,
+          "ts": 1766400001000,
+          "sessionId": "s-golden",
+          "type": "session_ended",
+          "reason": "user_exit"
+        }
+      ],
+      "expected_final_state": "idle",
+      "final_snapshot": {
+        "type": "lifecycle_snapshot",
+        "schema_version": 2,
+        "seq": 11,
+        "sessionId": "s-golden",
+        "state": "idle"
+      }
+    },
+    "admission_dismiss": {
+      "description": "An hours paywall blocks the session; dismissing the admission modal clears the blocker back to idle.",
+      "events": [
+        {
+          "schema_version": 2,
+          "seq": 1,
+          "ts": 1766400000000,
+          "sessionId": "s-golden",
+          "type": "session_started",
+          "cwd": "/repo"
+        },
+        {
+          "schema_version": 2,
+          "seq": 2,
+          "ts": 1766400000100,
+          "sessionId": "s-golden",
+          "type": "session_ready"
+        },
+        {
+          "schema_version": 2,
+          "seq": 3,
+          "ts": 1766400000200,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 4,
+          "ts": 1766400000300,
+          "sessionId": "s-golden",
+          "type": "hours_paywall"
+        },
+        {
+          "schema_version": 2,
+          "seq": 5,
+          "ts": 1766400000400,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "blocked"
+        },
+        {
+          "schema_version": 2,
+          "seq": 6,
+          "ts": 1766400000500,
+          "sessionId": "s-golden",
+          "type": "admission_dismissed"
+        },
+        {
+          "schema_version": 2,
+          "seq": 7,
+          "ts": 1766400000600,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 8,
+          "ts": 1766400000700,
+          "sessionId": "s-golden",
+          "type": "session_ended",
+          "reason": "user_exit"
+        }
+      ],
+      "expected_final_state": "idle",
+      "final_snapshot": {
+        "type": "lifecycle_snapshot",
+        "schema_version": 2,
+        "seq": 8,
+        "sessionId": "s-golden",
+        "state": "idle"
+      }
+    },
+    "session_end": {
+      "description": "A normal turn finishes and the session ends with user_exit.",
+      "events": [
+        {
+          "schema_version": 2,
+          "seq": 1,
+          "ts": 1766400000000,
+          "sessionId": "s-golden",
+          "type": "session_started",
+          "cwd": "/repo"
+        },
+        {
+          "schema_version": 2,
+          "seq": 2,
+          "ts": 1766400000100,
+          "sessionId": "s-golden",
+          "type": "session_ready"
+        },
+        {
+          "schema_version": 2,
+          "seq": 3,
+          "ts": 1766400000200,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 4,
+          "ts": 1766400000300,
+          "sessionId": "s-golden",
+          "type": "prompt_accepted",
+          "turnId": "t-1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 5,
+          "ts": 1766400000400,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "working"
+        },
+        {
+          "schema_version": 2,
+          "seq": 6,
+          "ts": 1766400000500,
+          "sessionId": "s-golden",
+          "type": "turn_started",
+          "turnId": "t-1"
+        },
+        {
+          "schema_version": 2,
+          "seq": 7,
+          "ts": 1766400000600,
+          "sessionId": "s-golden",
+          "type": "turn_completed",
+          "turnId": "t-1",
+          "outcome": "done"
+        },
+        {
+          "schema_version": 2,
+          "seq": 8,
+          "ts": 1766400000700,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 9,
+          "ts": 1766400000800,
+          "sessionId": "s-golden",
+          "type": "session_ended",
+          "reason": "user_exit"
+        }
+      ],
+      "expected_final_state": "idle",
+      "final_snapshot": {
+        "type": "lifecycle_snapshot",
+        "schema_version": 2,
+        "seq": 9,
+        "sessionId": "s-golden",
+        "state": "idle"
+      }
+    }
+  },
+  "checksum": "sha256:54dc83bdb9aa438b4baa421c7d533ab903acb8adee375ffeadaa818303b953be"
+}

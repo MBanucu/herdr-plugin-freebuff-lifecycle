@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { connect } from 'node:net'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -197,6 +198,163 @@ test('stream without a valid hello is rejected without any herdr call', async ()
   const { calls, exec } = recorder()
   await withServer({ exec }, async (socketPath) => {
     await sendLines(socketPath, ['{"type":"session_started","seq":1,"sessionId":"s"}'])
+    await sleep(20)
+    assert.equal(calls.length, 0)
+  })
+})
+
+const fixture = JSON.parse(readFileSync(new URL('./fixtures/lifecycle-v2.golden.json', import.meta.url), 'utf8'))
+
+test('v2 golden fixture matches contract revision and checksum', () => {
+  assert.equal(fixture.schema_version, 2)
+  assert.ok(fixture.fixture_revision >= 3)
+  const { checksum, ...body } = fixture
+  const digest = createHash('sha256').update(JSON.stringify(body)).digest('hex')
+  assert.equal(checksum, `sha256:${digest}`)
+  assert.equal(checksum, 'sha256:54dc83bdb9aa438b4baa421c7d533ab903acb8adee375ffeadaa818303b953be')
+})
+
+test('every v2 golden sequence replays to monotonic herdr reports with duplicate suppression', () => {
+  const validStates = ['idle', 'working', 'blocked']
+  for (const [name, sequence] of Object.entries(fixture.sequences)) {
+    const { calls, exec } = recorder()
+    const t = createTranslator({
+      paneId: 'wG:p1', exec, seqSeed: 0, v2: true, cwd: '/repo',
+      socketPath: '/state/lifecycle.sock', coalesceMs: 1,
+    })
+    for (const event of sequence.events) {
+      assert.doesNotThrow(() => t.handleEvent(event), name)
+    }
+    const seqs = calls.map((c) => Number(c.args[c.args.indexOf('--seq') + 1]))
+    assert.ok(seqs.length > 0, name)
+    for (let i = 1; i < seqs.length; i++) {
+      assert.ok(Number.isFinite(seqs[i]) && seqs[i] > seqs[i - 1], `${name}: seq ${seqs.join(',')}`)
+    }
+    for (const c of calls) {
+      if (c.args[1] !== 'report-agent') continue
+      const state = c.args[c.args.indexOf('--state') + 1]
+      assert.ok(validStates.includes(state), `${name}: invalid state ${state}`)
+    }
+    const last = calls.at(-1)
+    assert.equal(last.args[1], 'release-agent', name)
+    assert.equal(last.args[2], 'wG:p1', name)
+
+    const completed = sequence.events.filter((e) => e.type === 'turn_completed')
+    const before = calls.filter((c) => c.args.includes('turn_completed')).length
+    assert.equal(before, completed.length, `${name}: one report per turn_completed`)
+    if (completed.length > 0) {
+      const dup = completed[0]
+      t.handleEvent({ ...dup, seq: sequence.events.at(-1).seq + 1 })
+      const after = calls.filter((c) => c.args.includes('turn_completed')).length
+      assert.equal(after, before, `${name}: duplicate turn_completed suppressed`)
+    }
+    t.close()
+  }
+})
+
+test('v2 snapshot reconnect reports session and state, ignores covered events, applies tail', async () => {
+  const sequence = fixture.sequences.queueing
+  const snapshotSeq = 6
+  const snapshotState = 'working'
+  const snapshot = { type: 'lifecycle_snapshot', schema_version: 2, seq: snapshotSeq,
+    sessionId: 's-golden', state: snapshotState }
+  const covered = sequence.events.filter((e) => e.seq <= snapshotSeq)
+  const tail = sequence.events.filter((e) => e.seq > snapshotSeq)
+  const { calls, exec } = recorder()
+  await withServer({ exec, coalesceMs: 1, seqSeed: 0 }, async (socketPath) => {
+    await sendLines(socketPath, [
+      '{"type":"lifecycle_hello","version":1,"supported_versions":[1,2],"context":{"paneId":"wR:p1"},"pid":7,"cwd":"/repo"}',
+      JSON.stringify(snapshot),
+      ...covered.map((e) => JSON.stringify(e)),
+      ...tail.map((e) => JSON.stringify(e)),
+    ])
+    await sleep(30)
+  })
+  const sessions = calls.filter((c) => c.args[1] === 'report-agent-session')
+  assert.equal(sessions.length, 1)
+  assert.ok(sessions[0].args.includes('s-golden'))
+  const argv = sessions[0].args.slice(sessions[0].args.indexOf('--') + 1)
+  assert.deepEqual(argv, ['freebuff', '--continue', 's-golden', '--cwd', '/repo'])
+  assert.ok(!sessions[0].args.includes('--model'))
+  const states = calls.filter((c) => c.args[1] === 'report-agent')
+    .map((c) => c.args[c.args.indexOf('--state') + 1])
+  assert.ok(states.includes(snapshotState), states.join(','))
+  assert.equal(states.at(-1), 'idle')
+  const turnEvents = calls.filter((c) => c.args[1] === 'report-turn-event')
+  assert.ok(!turnEvents.some((c) => c.args.includes('session_ready')))
+  assert.ok(!turnEvents.some((c) =>
+    c.args.includes('prompt_accepted') && c.args.includes('t-1')))
+  assert.deepEqual(turnEvents.map((c) =>
+    [c.args[c.args.indexOf('--event') + 1], c.args[c.args.indexOf('--turn-id') + 1] || null]),
+  [
+    ['prompt_accepted', 't-2'],
+    ['turn_completed', 't-1'],
+    ['turn_started', 't-2'],
+    ['turn_completed', 't-2'],
+  ])
+  assert.equal(calls.at(-1).args[1], 'release-agent')
+})
+
+test('v2 disconnect releases the agent and a reconnect snapshot resumes at seq + 1', async () => {
+  const sequence = fixture.sequences.queueing
+  const { calls, exec } = recorder()
+  await withServer({ exec, coalesceMs: 1, seqSeed: 0 }, async (socketPath) => {
+    const hello = '{"type":"lifecycle_hello","version":1,"supported_versions":[1,2],"context":{"paneId":"wS:p1"},"pid":8,"cwd":"/repo"}'
+    await sendLines(socketPath, [
+      hello,
+      JSON.stringify({ type: 'lifecycle_snapshot', schema_version: 2, seq: 6,
+        sessionId: 's-golden', state: 'working' }),
+      JSON.stringify(sequence.events[6]),
+    ])
+    await sleep(20)
+    const releasesAfterDrop = calls.filter((c) => c.args[1] === 'release-agent').length
+    assert.equal(releasesAfterDrop, 1)
+    await sendLines(socketPath, [
+      hello,
+      JSON.stringify({ type: 'lifecycle_snapshot', schema_version: 2, seq: 8,
+        sessionId: 's-golden', state: 'idle' }),
+      JSON.stringify(sequence.events[6]), // covered, ignored
+      JSON.stringify(sequence.events[7]), // covered, ignored
+      JSON.stringify(sequence.events[8]), // tail: turn_completed t-1
+    ])
+    await sleep(20)
+  })
+  const sessions = calls.filter((c) => c.args[1] === 'report-agent-session')
+  assert.equal(sessions.length, 2)
+  const completed = calls.filter((c) => c.args[1] === 'report-turn-event' &&
+    c.args.includes('turn_completed'))
+  assert.equal(completed.length, 1)
+  assert.ok(completed[0].args.includes('t-1'))
+})
+
+test('plain v1 hello and supported_versions [1] stay on the v1 path', async () => {
+  for (const hello of [
+    '{"type":"lifecycle_hello","version":1,"context":{"paneId":"wV:p1"},"pid":1,"cwd":"/v1"}',
+    '{"type":"lifecycle_hello","version":1,"supported_versions":[1],"context":{"paneId":"wV:p1"},"pid":1,"cwd":"/v1"}',
+  ]) {
+    const { calls, exec } = recorder()
+    await withServer({ exec, coalesceMs: 1, seqSeed: 0 }, async (socketPath) => {
+      await sendLines(socketPath, [
+        hello,
+        '{"type":"session_started","seq":1,"sessionId":"v1s","cwd":"/v1"}',
+        '{"type":"state_changed","seq":2,"state":"working"}',
+        '{"type":"session_ended","seq":3,"sessionId":"v1s"}',
+      ])
+      await sleep(20)
+    })
+    assert.ok(calls.some((c) => c.args[1] === 'report-agent-session'), hello)
+    assert.ok(calls.some((c) => c.args[1] === 'report-agent'), hello)
+    assert.ok(calls.some((c) => c.args[1] === 'release-agent'), hello)
+  }
+})
+
+test('other-version hellos are still rejected', async () => {
+  const { calls, exec } = recorder()
+  await withServer({ exec, seqSeed: 0 }, async (socketPath) => {
+    await sendLines(socketPath, [
+      '{"type":"lifecycle_hello","version":2,"supported_versions":[2],"context":{"paneId":"wX:p1"},"pid":1,"cwd":"/"}',
+      '{"type":"session_started","seq":1,"sessionId":"s","cwd":"/"}',
+    ])
     await sleep(20)
     assert.equal(calls.length, 0)
   })
