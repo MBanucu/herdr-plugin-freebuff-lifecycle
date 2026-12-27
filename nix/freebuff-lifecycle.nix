@@ -13,21 +13,21 @@
 }:
 
 let
-  version = "0.2.39-lifecycle.13";
+  version = "0.2.39-lifecycle.14";
   sources = {
     x86_64-linux = {
       asset = "freebuff-linux-x64.tar.gz";
-      sha256 = "9693f144afd4f22cf9b54a4911a24b01e52bc769ee30870cedb0a0b304e45a5e";
+      sha256 = "24b53a3563cf6cfd936959af178df90e0a39a9244b5c3272c0ce6a19d39c09e6";
       loader = "ld-linux-x86-64.so.2";
     };
     aarch64-linux = {
       asset = "freebuff-linux-arm64.tar.gz";
-      sha256 = "28534cf68c25817523e4d0dedac43fa47ba013569c3b98f232380d069091ba25";
+      sha256 = "d82b994eb74ea858ec7bbdb954bee381d66792c7fb1ab8582a652e5435931333";
       loader = "ld-linux-aarch64.so.1";
     };
     aarch64-darwin = {
       asset = "freebuff-darwin-arm64.tar.gz";
-      sha256 = "ee55321ede0e1fd102c2274fc4fbdf160b1b84b1b4f3f9659f253e4ee7b22ca6";
+      sha256 = "1c1ee814bf65b8459f9ca10bda4d8e2e050cc38eaa3e93bd7ddceacccbd4154b";
       loader = null;
     };
   };
