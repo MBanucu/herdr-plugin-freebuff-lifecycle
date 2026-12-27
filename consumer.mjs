@@ -14,6 +14,13 @@ import { mkdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+const VALID_STATES = ['idle', 'working', 'blocked']
+const ADMISSION_BLOCKERS = new Set([
+  'released_session',
+  'hours_paywall',
+  'admission_error',
+  'session_expired_error',
+])
 const DEFAULT_SOURCE = 'freebuff'
 const DEFAULT_AGENT = 'freebuff'
 const DEFAULT_COALESCE_MS = 10
@@ -113,9 +120,19 @@ export function createTranslator(options) {
   const agent = options.agent ?? DEFAULT_AGENT
   const coalesceMs = options.coalesceMs ?? DEFAULT_COALESCE_MS
   const socketPath = options.socketPath
+  const v2 = options.v2 === true || options.protocol === 'v2'
+  const helloCwd = typeof options.cwd === 'string' ? options.cwd : undefined
   const childEnv = scrubEnv(options.env ?? process.env)
 
   const completedTurns = new Set()
+  // v2 projection tracking: core emits state_changed, so this is bookkeeping
+  // only; the display state always comes from core's state_changed.
+  const openTurns = new Set()
+  const blockedTurns = new Set()
+  const queuedTurns = new Set()
+  let admissionBlocker = null
+  // Last v2 sequence already covered by a snapshot or applied event.
+  let coveredSeq = 0
   // Seed the report sequence from the wall clock: event seq restarts at 1
   // for every Freebuff process, but herdr remembers the last seq per pane
   // and source across restarts and ignores stale reports, so forwarding
@@ -142,6 +159,7 @@ export function createTranslator(options) {
   }
 
   const flushState = () => {
+    if (stateTimer !== null) clearTimeout(stateTimer)
     stateTimer = null
     const pending = pendingState
     pendingState = null
@@ -150,65 +168,176 @@ export function createTranslator(options) {
       '--state', pending.state, '--seq', String(pending.seq)])
   }
 
+  const reportState = (state, eventSeq) => {
+    if (!VALID_STATES.includes(state)) return
+    pendingState = { state, seq: nextSeq(eventSeq) }
+    if (stateTimer === null) stateTimer = setTimeout(flushState, coalesceMs)
+  }
+
   const turnEvent = (event, extra) => {
     run(['pane', 'report-turn-event', paneId, '--source', source, '--agent', agent,
       '--event', event.type, ...extra, '--seq', String(nextSeq(event.seq))])
   }
 
+  const reportSession = (sessionId, cwd, model, eventSeq) => {
+    const args = ['pane', 'report-agent-session', paneId, '--source', source,
+      '--agent', agent, '--seq', String(nextSeq(eventSeq)),
+      '--agent-session-id', String(sessionId ?? '')]
+    const resumeArgv = buildResumeArgv({
+      sessionId,
+      cwd,
+      model,
+      paneId,
+      socketPath,
+    })
+    if (resumeArgv) args.push('--', ...resumeArgv)
+    run(args)
+  }
+
+  const resetTurns = () => {
+    openTurns.clear()
+    blockedTurns.clear()
+    queuedTurns.clear()
+    admissionBlocker = null
+  }
+
+  function handleV1Event(event) {
+    if (event.type !== 'state_changed' && pendingState) flushState()
+    switch (event.type) {
+      case 'session_started':
+        completedTurns.clear()
+        sessionActive = true
+        reportSession(event.sessionId, event.cwd, event.model, event.seq)
+        break
+      case 'session_ready':
+        turnEvent(event, [])
+        break
+      case 'session_ended':
+        sessionActive = false
+        run(['pane', 'release-agent', paneId, '--source', source, '--agent', agent,
+          '--seq', String(nextSeq(event.seq))])
+        break
+      case 'prompt_accepted':
+      case 'turn_started':
+      case 'turn_resumed':
+        turnEvent(event, ['--turn-id', String(event.turnId ?? '')])
+        break
+      case 'turn_blocked':
+        turnEvent(event, ['--turn-id', String(event.turnId ?? ''), '--kind', String(event.kind ?? '')])
+        break
+      case 'turn_completed': {
+        if (completedTurns.has(event.turnId)) return
+        completedTurns.add(event.turnId)
+        turnEvent(event, ['--turn-id', String(event.turnId ?? ''),
+          '--outcome', String(event.outcome ?? '')])
+        break
+      }
+      case 'state_changed':
+        reportState(event.state, event.seq)
+        break
+      default:
+        break
+    }
+  }
+
+  function handleV2Event(event) {
+    if (event.type === 'lifecycle_snapshot') {
+      if (event.schema_version !== 2 ||
+          typeof event.seq !== 'number' || !Number.isSafeInteger(event.seq) || event.seq < 0 ||
+          !isValidSessionId(event.sessionId) ||
+          !(event.state === null || VALID_STATES.includes(event.state))) {
+        return
+      }
+      if (event.seq < coveredSeq) return
+      coveredSeq = event.seq
+      completedTurns.clear()
+      resetTurns()
+      if (!sessionActive) {
+        sessionActive = true
+        reportSession(event.sessionId, helloCwd, undefined, event.seq)
+      }
+      if (event.state !== null) reportState(event.state, event.seq)
+      return
+    }
+    if (event.schema_version !== 2) return
+    if (typeof event.seq !== 'number' || !Number.isFinite(event.seq)) return
+    if (event.seq <= coveredSeq) return
+    coveredSeq = event.seq
+    if (event.type !== 'state_changed' && pendingState) flushState()
+    switch (event.type) {
+      case 'session_started':
+        completedTurns.clear()
+        resetTurns()
+        sessionActive = true
+        reportSession(event.sessionId, event.cwd, event.model, event.seq)
+        break
+      case 'session_ready':
+        admissionBlocker = null
+        turnEvent(event, [])
+        break
+      case 'session_ended':
+        sessionActive = false
+        resetTurns()
+        run(['pane', 'release-agent', paneId, '--source', source, '--agent', agent,
+          '--seq', String(nextSeq(event.seq))])
+        break
+      case 'prompt_queued':
+        // Accepted from the contract, but herdr has no report for it.
+        admissionBlocker = null
+        queuedTurns.add(event.turnId)
+        break
+      case 'prompt_accepted':
+        admissionBlocker = null
+        openTurns.add(event.turnId)
+        turnEvent(event, ['--turn-id', String(event.turnId ?? '')])
+        break
+      case 'turn_started':
+        admissionBlocker = null
+        queuedTurns.delete(event.turnId)
+        openTurns.add(event.turnId)
+        turnEvent(event, ['--turn-id', String(event.turnId ?? '')])
+        break
+      case 'turn_blocked':
+        blockedTurns.add(event.turnId)
+        turnEvent(event, ['--turn-id', String(event.turnId ?? ''), '--kind', String(event.kind ?? '')])
+        break
+      case 'turn_resumed':
+        admissionBlocker = null
+        blockedTurns.delete(event.turnId)
+        turnEvent(event, ['--turn-id', String(event.turnId ?? '')])
+        break
+      case 'turn_completed': {
+        openTurns.delete(event.turnId)
+        blockedTurns.delete(event.turnId)
+        queuedTurns.delete(event.turnId)
+        if (completedTurns.has(event.turnId)) return
+        completedTurns.add(event.turnId)
+        turnEvent(event, ['--turn-id', String(event.turnId ?? ''),
+          '--outcome', String(event.outcome ?? '')])
+        break
+      }
+      case 'state_changed':
+        reportState(event.state, event.seq)
+        break
+      case 'released_session':
+      case 'hours_paywall':
+      case 'admission_error':
+      case 'session_expired_error':
+        if (ADMISSION_BLOCKERS.has(event.type)) admissionBlocker = event.type
+        break
+      case 'admission_dismissed':
+        admissionBlocker = null
+        break
+      default:
+        break
+    }
+  }
+
   function handleEvent(event) {
     try {
       if (!event || typeof event !== 'object' || typeof event.type !== 'string') return
-      if (event.type !== 'state_changed' && pendingState) flushState()
-      switch (event.type) {
-        case 'session_started': {
-          completedTurns.clear()
-          sessionActive = true
-          const args = ['pane', 'report-agent-session', paneId, '--source', source,
-            '--agent', agent, '--seq', String(nextSeq(event.seq)),
-            '--agent-session-id', String(event.sessionId ?? '')]
-          const resumeArgv = buildResumeArgv({
-            sessionId: event.sessionId,
-            cwd: event.cwd,
-            model: event.model,
-            paneId,
-            socketPath,
-          })
-          if (resumeArgv) args.push('--', ...resumeArgv)
-          run(args)
-          break
-        }
-        case 'session_ready':
-          turnEvent(event, [])
-          break
-        case 'session_ended':
-          sessionActive = false
-          run(['pane', 'release-agent', paneId, '--source', source, '--agent', agent,
-            '--seq', String(nextSeq(event.seq))])
-          break
-        case 'prompt_accepted':
-        case 'turn_started':
-        case 'turn_resumed':
-          turnEvent(event, ['--turn-id', String(event.turnId ?? '')])
-          break
-        case 'turn_blocked':
-          turnEvent(event, ['--turn-id', String(event.turnId ?? ''), '--kind', String(event.kind ?? '')])
-          break
-        case 'turn_completed': {
-          if (completedTurns.has(event.turnId)) return
-          completedTurns.add(event.turnId)
-          turnEvent(event, ['--turn-id', String(event.turnId ?? ''),
-            '--outcome', String(event.outcome ?? '')])
-          break
-        }
-        case 'state_changed': {
-          if (!['idle', 'working', 'blocked'].includes(event.state)) return
-          pendingState = { state: event.state, seq: nextSeq(event.seq) }
-          if (stateTimer === null) stateTimer = setTimeout(flushState, coalesceMs)
-          break
-        }
-        default:
-          break
-      }
+      if (v2) handleV2Event(event)
+      else handleV1Event(event)
     } catch {
       // Failure isolation.
     }
@@ -260,13 +389,17 @@ export function createConsumerServer(options = {}) {
             socket.destroy()
             return
           }
+          const supported = parsed.supported_versions
           translator = createTranslator({
             paneId: parsed.context.paneId,
             bin: defaultBin,
             exec: options.exec,
             env: options.env,
             coalesceMs: options.coalesceMs,
+            seqSeed: options.seqSeed,
             socketPath: options.socketPath,
+            v2: Array.isArray(supported) && supported.includes(2),
+            cwd: parsed.cwd,
           })
           continue
         }
