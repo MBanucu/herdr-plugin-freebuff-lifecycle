@@ -16,7 +16,8 @@ consumer.mjs (this plugin, runs detached in the background, no pane)
   │  herdr CLI via HERDR_BIN_PATH, argv arrays, LD_PRELOAD scrubbed
   ▼
 herdr server (report-agent / report-agent-session / report-turn-event /
-              release-agent) → sidebar, agent list, exact prompt --wait
+              release-agent / agent send-keys) → sidebar, agent list,
+              exact prompt --wait, v2 admission recovery
 ```
 
 - `herdr-plugin.toml` declares a `consumer` pane entrypoint (split
@@ -100,13 +101,53 @@ if it arrives, `session_ready`, `prompt_accepted`, `turn_started`,
 `turn_blocked` with `kind`, `turn_resumed`, `turn_completed` with `outcome`,
 `session_ended`, and `state_changed` (core-emitted; the consumer never
 recomputes state). `prompt_queued` is accepted and ignored for herdr
-reports. Admission blocker facts (`released_session`, `hours_paywall`,
-`admission_error`, `session_expired_error`, and `admission_dismissed`) are
-accepted and ignored: core-emitted `state_changed` carries the blocked/idle
-state sent to herdr. Unknown types, malformed lines, invalid or mismatched
-session ids, out-of-order events and duplicates are ignored without
-crashing. Duplicate `turn_completed` suppression still applies. Closing the
-stream still releases an active agent.
+reports, but it clears any active admission blocker. Unknown types,
+malformed lines, invalid or mismatched session ids, out-of-order events and
+duplicates are ignored without crashing. Duplicate `turn_completed`
+suppression still applies. Closing the stream still releases an active
+agent.
+
+## v2 admission recovery watchdog
+
+Only the v2 translator runs recovery. The v1 path ignores the admission
+facts and never sends keys. The watchdog tracks one active admission blocker
+per connection and triggers recovery only on a new blocker episode: a
+repeated blocker while one is already active sends nothing extra. The
+blocker is cleared, and any pending recovery timer is cancelled, by
+`admission_dismissed`, by the contract non-blocker facts (`session_ready`,
+`prompt_accepted`, `prompt_queued`, `turn_started`, `turn_resumed`), by
+`session_started` or `session_ended`, by a fresh accepted `lifecycle_snapshot`,
+and by stream close.
+
+| Admission fact | Tracked as | Recovery action |
+| --- | --- | --- |
+| `released_session` | blocker | One Enter: `herdr agent send-keys <paneId> enter` |
+| `hours_paywall` | blocker | One Enter to open the model picker, then a second Enter after `recoveryDelayMs` (default 500 ms) |
+| `admission_error` | blocker | No keys; the core `state_changed` report already shows blocked |
+| `session_expired_error` | blocker | No keys in this watchdog (outside its key recipes) |
+| `admission_dismissed` | clears the blocker | Cancels the pending second Enter |
+
+For `hours_paywall`, Freebuff's model picker starts on its low-cost fallback
+model, so the second Enter accepts that fallback. The pending second Enter
+fires only if the same `hours_paywall` blocker is still active and the
+translator has not closed; any clearing fact, dismissal, session boundary,
+fresh snapshot, or `close()` cancels it. Recovery calls use the existing
+argv-array exec path with no shell, the scrubbed child environment, and
+failure isolation.
+
+**Snapshot limit:** a snapshot-only connection carries only coarse `state`,
+not a granular admission blocker. The watchdog never infers a recovery
+action from snapshot state, including `state: "blocked"`; it only reacts to
+granular v2 blocker facts after the snapshot.
+
+**Default off:** recovery is disabled unless it is explicitly enabled.
+Enable it with `FREEBUFF_LIFECYCLE_RECOVERY=1` in the server environment
+(or `recovery: true` for the translator and server options). Explicit
+`recovery: false` always disables it, and `FREEBUFF_LIFECYCLE_RECOVERY=0`
+(or any value other than `1`, or an unset variable) leaves it off. Enable
+it only where herdr core does not own Freebuff recovery, so only one owner
+presses Enter. The server reads the variable from its environment
+(`options.env` when provided, otherwise `process.env`).
 
 The reference contract is Freebuff commit
 `1f6d8997ba6094fbba27d841685ad73e3740c254` on `variant/freebuff-lifecycle`
@@ -200,7 +241,9 @@ they are restarted.
   revision 4, `lifecycle_snapshot` carries an optional `model`. A v2
   `report-agent-session` resumes with the snapshot model when present and
   omits `--model` when absent, on first connect and reconnect. Model
-  switches remain v1-only.
+  switches remain v1-only. v2 admission recovery exists only for the
+  granular blocker facts listed above; snapshot-only connections cannot
+  trigger it, and v1 has no recovery.
 - Unix sockets only in this prototype (Linux/macOS/Termux Android); Windows
   would need the named-pipe equivalent. On Termux the plugin actions use the
   Termux `node` and `npm` binaries and unmodified Termux bash panes start the
@@ -246,7 +289,13 @@ connect and reconnect, v2 disconnect/reconnect, strict v2 sequence
 progression (fractional, forward-gap, duplicate, and out-of-order seqs
 ignored), and v2 sessionId validation (missing/invalid/mismatched event
 sessionId and conflicting snapshot sessionId rejected), and check that
-plain v1 hello and `supported_versions: [1]` stay on v1. The actions tests
+plain v1 hello and `supported_versions: [1]` stay on v1. Recovery tests
+cover released_session and hours_paywall Enter calls, duplicate blocker
+suppression, the delayed second Enter and its cancellation on every
+clearing fact, snapshot, and close, no keys for admission_error,
+session_expired_error, and snapshot-only blocked state, the env and option
+opt-outs (including server env), v1 ignoring admission facts, scrubbed env
+with argv arrays, and failure isolation. The actions tests
 cover install, launch, and detached-consumer spawn with fakes.
 
 ## NixOS (declarative)

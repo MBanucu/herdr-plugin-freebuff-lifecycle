@@ -220,27 +220,35 @@ test('every v2 golden sequence replays to monotonic herdr reports with duplicate
     const { calls, exec } = recorder()
     const t = createTranslator({
       paneId: 'wG:p1', exec, seqSeed: 0, v2: true, cwd: '/repo',
-      socketPath: '/state/lifecycle.sock', coalesceMs: 1,
+      socketPath: '/state/lifecycle.sock', coalesceMs: 1, recovery: true,
     })
     for (const event of sequence.events) {
       assert.doesNotThrow(() => t.handleEvent(event), name)
     }
-    const seqs = calls.map((c) => Number(c.args[c.args.indexOf('--seq') + 1]))
+    const reporting = calls.filter((c) => c.args.includes('--seq'))
+    const recovery = calls.filter((c) => !c.args.includes('--seq'))
+    const seqs = reporting.map((c) => Number(c.args[c.args.indexOf('--seq') + 1]))
     assert.ok(seqs.length > 0, name)
     for (let i = 1; i < seqs.length; i++) {
       assert.ok(Number.isFinite(seqs[i]) && seqs[i] > seqs[i - 1], `${name}: seq ${seqs.join(',')}`)
     }
-    for (const c of calls) {
+    for (const c of reporting) {
       if (c.args[1] !== 'report-agent') continue
       const state = c.args[c.args.indexOf('--state') + 1]
       assert.ok(validStates.includes(state), `${name}: invalid state ${state}`)
+    }
+    const expectedRecovery = sequence.events.filter((e) =>
+      e.type === 'released_session' || e.type === 'hours_paywall').length
+    assert.equal(recovery.length, expectedRecovery, `${name}: recovery calls`)
+    for (const c of recovery) {
+      assert.deepEqual(c.args, ['agent', 'send-keys', 'wG:p1', 'enter'], name)
     }
     const last = calls.at(-1)
     assert.equal(last.args[1], 'release-agent', name)
     assert.equal(last.args[2], 'wG:p1', name)
 
     const completed = sequence.events.filter((e) => e.type === 'turn_completed')
-    const before = calls.filter((c) => c.args.includes('turn_completed')).length
+    const before = reporting.filter((c) => c.args.includes('turn_completed')).length
     assert.equal(before, completed.length, `${name}: one report per turn_completed`)
     if (completed.length > 0) {
       const dup = completed[0]
@@ -504,6 +512,197 @@ test('other-version hellos are still rejected', async () => {
     await sleep(20)
     assert.equal(calls.length, 0)
   })
+})
+
+const isSendKeys = (c) => c.args[0] === 'agent' && c.args[1] === 'send-keys'
+const sendKeys = (calls) => calls.filter(isSendKeys).map((c) => c.args)
+
+test('v2 released_session sends one enter per new blocker episode', async () => {
+  const { calls, exec } = recorder()
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, coalesceMs: 1, recovery: true })
+  t.handleEvent(v2Snapshot(1, 's1'))
+  t.handleEvent(v2Event('released_session', 2, 's1'))
+  t.handleEvent(v2Event('released_session', 3, 's1'))
+  await sleep(20)
+  assert.deepEqual(sendKeys(calls), [['agent', 'send-keys', 'w2:p1', 'enter']])
+  t.handleEvent(v2Event('admission_dismissed', 4, 's1'))
+  t.handleEvent(v2Event('released_session', 5, 's1'))
+  assert.deepEqual(sendKeys(calls), [
+    ['agent', 'send-keys', 'w2:p1', 'enter'],
+    ['agent', 'send-keys', 'w2:p1', 'enter'],
+  ])
+  t.close()
+})
+
+test('v2 hours_paywall sends enter then a second enter after recoveryDelayMs', async () => {
+  const { calls, exec } = recorder()
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 30, recovery: true })
+  t.handleEvent(v2Snapshot(1, 's1'))
+  t.handleEvent(v2Event('hours_paywall', 2, 's1'))
+  t.handleEvent(v2Event('hours_paywall', 3, 's1')) // duplicate suppressed
+  assert.deepEqual(sendKeys(calls), [['agent', 'send-keys', 'w2:p1', 'enter']])
+  await sleep(10)
+  assert.equal(sendKeys(calls).length, 1)
+  await sleep(60)
+  assert.deepEqual(sendKeys(calls), [
+    ['agent', 'send-keys', 'w2:p1', 'enter'],
+    ['agent', 'send-keys', 'w2:p1', 'enter'],
+  ])
+  t.close()
+})
+
+test('v2 clearing, dismissal, new snapshot and close cancel the pending second enter', async () => {
+  const cases = [
+    ['admission_dismissed', (seq) => v2Event('admission_dismissed', seq, 's1')],
+    ['session_ready', (seq) => v2Event('session_ready', seq, 's1')],
+    ['prompt_accepted', (seq) => v2Event('prompt_accepted', seq, 's1', { turnId: 't-1' })],
+    ['prompt_queued', (seq) => v2Event('prompt_queued', seq, 's1', { turnId: 't-1' })],
+    ['turn_started', (seq) => v2Event('turn_started', seq, 's1', { turnId: 't-1' })],
+    ['turn_resumed', (seq) => v2Event('turn_resumed', seq, 's1', { turnId: 't-1' })],
+    ['session_started', (seq) => v2Event('session_started', seq, 's1', { cwd: '/repo' })],
+    ['session_ended', (seq) => v2Event('session_ended', seq, 's1', { reason: 'user_exit' })],
+    ['fresh snapshot', (seq) => v2Snapshot(seq, 's1', 'blocked')],
+  ]
+  for (const [name, clearEvent] of cases) {
+    const { calls, exec } = recorder()
+    const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 30, recovery: true })
+    t.handleEvent(v2Snapshot(1, 's1'))
+    t.handleEvent(v2Event('hours_paywall', 2, 's1'))
+    t.handleEvent(clearEvent(3))
+    await sleep(70)
+    assert.equal(sendKeys(calls).length, 1, name)
+    t.close()
+  }
+  // close() cancels the pending second enter too.
+  const { calls, exec } = recorder()
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 30, recovery: true })
+  t.handleEvent(v2Snapshot(1, 's1'))
+  t.handleEvent(v2Event('hours_paywall', 2, 's1'))
+  t.close()
+  await sleep(70)
+  assert.equal(sendKeys(calls).length, 1, 'close')
+})
+
+test('v2 admission_error and session_expired_error send no keys but keep blocker tracking', async () => {
+  for (const type of ['admission_error', 'session_expired_error']) {
+    const { calls, exec } = recorder()
+    const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 10, recovery: true })
+    t.handleEvent(v2Snapshot(1, 's1'))
+    t.handleEvent(v2Event(type, 2, 's1'))
+    t.handleEvent(v2Event(type, 3, 's1'))
+    // A different blocker while one is active is not a new episode.
+    t.handleEvent(v2Event('released_session', 4, 's1'))
+    await sleep(30)
+    assert.equal(sendKeys(calls).length, 0, type)
+    t.handleEvent(v2Event('admission_dismissed', 5, 's1'))
+    t.handleEvent(v2Event('released_session', 6, 's1'))
+    assert.equal(sendKeys(calls).length, 1, type)
+    t.close()
+  }
+})
+
+test('v2 snapshot-only blocked state never triggers recovery', async () => {
+  const { calls, exec } = recorder()
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 10, recovery: true })
+  t.handleEvent(v2Snapshot(1, 's1', 'blocked'))
+  t.handleEvent(v2Snapshot(2, 's1', 'blocked'))
+  await sleep(40)
+  assert.equal(sendKeys(calls).length, 0)
+  t.close()
+})
+
+test('v2 recovery is off by default and only enabled explicitly', async () => {
+  const cases = [
+    ['env unset', { env: { PATH: '/bin' } }],
+    ['env 0', { env: { FREEBUFF_LIFECYCLE_RECOVERY: '0', PATH: '/bin' } }],
+    ['env other value', { env: { FREEBUFF_LIFECYCLE_RECOVERY: 'yes', PATH: '/bin' } }],
+    ['explicit option false despite env 1', {
+      recovery: false, env: { FREEBUFF_LIFECYCLE_RECOVERY: '1', PATH: '/bin' } }],
+  ]
+  for (const [name, options] of cases) {
+    const { calls, exec } = recorder()
+    const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 10, ...options })
+    t.handleEvent(v2Snapshot(1, 's1'))
+    t.handleEvent(v2Event('released_session', 2, 's1'))
+    t.handleEvent(v2Event('admission_dismissed', 3, 's1'))
+    t.handleEvent(v2Event('hours_paywall', 4, 's1'))
+    await sleep(30)
+    assert.equal(sendKeys(calls).length, 0, name)
+    t.close()
+  }
+  // Translator enabled by env 1.
+  {
+    const { calls, exec } = recorder()
+    const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recoveryDelayMs: 10,
+      env: { FREEBUFF_LIFECYCLE_RECOVERY: '1', PATH: '/bin' } })
+    t.handleEvent(v2Snapshot(1, 's1'))
+    t.handleEvent(v2Event('released_session', 2, 's1'))
+    assert.deepEqual(sendKeys(calls), [['agent', 'send-keys', 'w2:p1', 'enter']])
+    t.close()
+  }
+  // Server env unset sends no keys; server env 1 enables recovery.
+  for (const [name, env, expected] of [
+    ['server env unset', { PATH: '/bin' }, 0],
+    ['server env 0', { FREEBUFF_LIFECYCLE_RECOVERY: '0', PATH: '/bin' }, 0],
+    ['server env 1', { FREEBUFF_LIFECYCLE_RECOVERY: '1', PATH: '/bin' }, 1],
+  ]) {
+    const { calls, exec } = recorder()
+    await withServer({ exec, coalesceMs: 1, seqSeed: 0, recoveryDelayMs: 10, env }, async (socketPath) => {
+      await sendLines(socketPath, [
+        '{"type":"lifecycle_hello","version":1,"supported_versions":[1,2],"context":{"paneId":"wD:p1"},"pid":1,"cwd":"/repo"}',
+        JSON.stringify(v2Snapshot(1, 's1')),
+        JSON.stringify(v2Event('released_session', 2, 's1')),
+        JSON.stringify(v2Event('hours_paywall', 3, 's1')),
+      ])
+      await sleep(40)
+    })
+    assert.equal(calls.filter(isSendKeys).length, expected, name)
+  }
+})
+
+test('v1 ignores admission-like facts and sends no recovery keys', async () => {
+  const { calls, exec } = recorder()
+  const t = createTranslator({ paneId: 'w1:p1', exec, seqSeed: 0, coalesceMs: 1, recoveryDelayMs: 10, recovery: true })
+  t.handleEvent({ type: 'session_started', seq: 1, sessionId: 's1', cwd: '/repo' })
+  const types = ['released_session', 'hours_paywall', 'admission_error',
+    'session_expired_error', 'admission_dismissed']
+  for (const [index, type] of types.entries()) {
+    t.handleEvent({ type, seq: index + 2, sessionId: 's1' })
+  }
+  await sleep(30)
+  assert.equal(sendKeys(calls).length, 0)
+  t.close()
+})
+
+test('v2 recovery calls use argv arrays with scrubbed env and isolate failures', async () => {
+  const { calls, exec } = recorder()
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, recovery: true,
+    env: { LD_PRELOAD: '/musl.so', PATH: '/bin' }, recoveryDelayMs: 10 })
+  t.handleEvent(v2Snapshot(1, 's1'))
+  t.handleEvent(v2Event('released_session', 2, 's1'))
+  const recoveryCalls = calls.filter(isSendKeys)
+  assert.equal(recoveryCalls.length, 1)
+  assert.ok(Array.isArray(recoveryCalls[0].args))
+  assert.deepEqual(recoveryCalls[0].args, ['agent', 'send-keys', 'w2:p1', 'enter'])
+  assert.equal(recoveryCalls[0].bin, 'herdr')
+  assert.equal(recoveryCalls[0].env.LD_PRELOAD, undefined)
+  assert.equal(recoveryCalls[0].env.PATH, '/bin')
+  t.close()
+
+  const failingExecs = [
+    () => { throw new Error('herdr down') },
+    () => Promise.reject(new Error('herdr down')),
+  ]
+  for (const failing of failingExecs) {
+    const t2 = createTranslator({ paneId: 'w2:p2', exec: failing, seqSeed: 0, v2: true,
+      coalesceMs: 1, recoveryDelayMs: 10, recovery: true })
+    t2.handleEvent(v2Snapshot(1, 's1'))
+    assert.doesNotThrow(() => t2.handleEvent(v2Event('released_session', 2, 's1')))
+    assert.doesNotThrow(() => t2.handleEvent(v2Event('admission_dismissed', 3, 's1')))
+    assert.doesNotThrow(() => t2.handleEvent(v2Event('hours_paywall', 4, 's1')))
+    await sleep(30)
+    t2.close()
+  }
 })
 
 test('fake herdr executable receives argv and a scrubbed environment', async () => {
