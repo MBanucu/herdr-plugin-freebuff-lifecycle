@@ -125,12 +125,13 @@ and by stream close.
 
 | Admission fact | Tracked as | Recovery action |
 | --- | --- | --- |
-| `released_session` | blocker | One Enter: `herdr agent send-keys <paneId> enter` |
-| `session_taken_over` | blocker | No keys: a known takeover (`superseded` status or `taken_over` gate) must not fight the other instance |
+| `released_session` | blocker + typed signal | No keys: writes a `released` signal file for the bridge |
+| `session_taken_over` | blocker + typed signal | No keys: writes a `superseded` signal file and does not fight the other instance |
 | `hours_paywall` | blocker | One Enter to open the model picker, then a second Enter after `recoveryDelayMs` (default 500 ms) |
-| `session_expired`, `waiting_room_required`, `session_model_mismatch`, `session_superseded`, `waiting_room_queued`, `admission_timeout`, `admission_server_error`, `admission_refused`, `admission_failed`, `admission_error` | blocker | No keys; the core `state_changed` report already shows blocked |
-| `session_expired_error` (legacy core) | blocker | No keys in this watchdog (outside its key recipes) |
-| `admission_dismissed` | clears the blocker | Cancels the pending second Enter |
+| `session_expired`, `session_superseded` | blocker + typed signal | No keys: write an `expired` / `superseded` signal file |
+| `waiting_room_required`, `session_model_mismatch`, `waiting_room_queued`, `admission_timeout`, `admission_server_error`, `admission_refused`, `admission_failed`, `admission_error` | blocker | No keys; the core `state_changed` report already shows blocked |
+| `session_expired_error` (legacy core) | blocker + typed signal | No keys; writes an `expired` signal file |
+| `admission_dismissed` | clears the blocker | Cancels the pending second Enter and removes the signal file |
 
 For `hours_paywall`, Freebuff's model picker starts on its low-cost fallback
 model, so the second Enter accepts that fallback. The pending second Enter
@@ -154,6 +155,29 @@ explicit `recovery: true` also enables it. Keep it on only where herdr core
 does not own Freebuff recovery, so only one owner presses Enter. The server
 reads the variable from its environment (`options.env` when provided,
 otherwise `process.env`).
+
+**Typed recovery signals (v2, contract version 1):** when a recovery signal
+directory is configured (`recoveryDir` on the translator/server,
+`FREEBUFF_LIFECYCLE_RECOVERY_DIR`, or `<HERDR_PLUGIN_STATE_DIR>/recovery`,
+falling back to `recovery/` next to `consumer.mjs`), the translator writes one
+JSON file per pane for the three bridge-owned recovery kinds:
+
+- `<recoveryDir>/<safe pane id>.json`, where every character outside
+  `[A-Za-z0-9_-]` in the pane id is replaced by `_` (for example `wK:p20` →
+  `wK_p20.json`).
+- Fields: `version` (`1`), `paneId`, `kind` (`released` | `expired` |
+  `superseded`), `event` (the lifecycle admission fact that triggered it),
+  `sessionId` (stream session id or null), `model` (last known model or null),
+  `cwd` (last known cwd or null), `seq` (event seq), `updatedAt` (ISO time).
+- Event mapping: `released_session` → `released`; `session_expired` and
+  `session_expired_error` → `expired`; `session_superseded` and
+  `session_taken_over` → `superseded`. Other blockers, including
+  `hours_paywall`, write no signal.
+- The file is written atomically (temp file + rename, mode 0600) on a new
+  blocker episode and removed by `admission_dismissed`, clearing non-blocker
+  facts, `session_started`, `session_ended`, a fresh accepted snapshot, and
+  `close()`. Signal write/remove errors are isolated and never break event
+  translation.
 
 The reference contract is Freebuff commit
 `1f6d8997ba6094fbba27d841685ad73e3740c254` on `variant/freebuff-lifecycle`

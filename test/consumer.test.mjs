@@ -5,7 +5,13 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createTranslator, createConsumerServer } from '../consumer.mjs'
+import {
+  createTranslator,
+  createConsumerServer,
+  defaultRecoveryDir,
+  recoveryKindForEvent,
+  recoverySignalPath,
+} from '../consumer.mjs'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -237,8 +243,7 @@ test('every v2 golden sequence replays to monotonic herdr reports with duplicate
       const state = c.args[c.args.indexOf('--state') + 1]
       assert.ok(validStates.includes(state), `${name}: invalid state ${state}`)
     }
-    const expectedRecovery = sequence.events.filter((e) =>
-      e.type === 'released_session' || e.type === 'hours_paywall').length
+    const expectedRecovery = sequence.events.filter((e) => e.type === 'hours_paywall').length
     assert.equal(recovery.length, expectedRecovery, `${name}: recovery calls`)
     for (const c of recovery) {
       assert.deepEqual(c.args, ['agent', 'send-keys', 'wG:p1', 'enter'], name)
@@ -517,21 +522,98 @@ test('other-version hellos are still rejected', async () => {
 const isSendKeys = (c) => c.args[0] === 'agent' && c.args[1] === 'send-keys'
 const sendKeys = (calls) => calls.filter(isSendKeys).map((c) => c.args)
 
-test('v2 released_session sends one enter per new blocker episode', async () => {
+test('v2 released_session writes one typed signal per blocker episode and sends no keys', async () => {
+  const recoveryDir = mkdtempSync(join(tmpdir(), 'fb-plugin-recovery-'))
   const { calls, exec } = recorder()
-  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, coalesceMs: 1, recovery: true })
-  t.handleEvent(v2Snapshot(1, 's1'))
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true, coalesceMs: 1,
+    recovery: true, recoveryDir })
+  t.handleEvent({ ...v2Snapshot(1, 's1'), model: 'm-model-1', cwd: '/repo' })
   t.handleEvent(v2Event('released_session', 2, 's1'))
   t.handleEvent(v2Event('released_session', 3, 's1'))
   await sleep(20)
-  assert.deepEqual(sendKeys(calls), [['agent', 'send-keys', 'w2:p1', 'enter']])
+  assert.deepEqual(sendKeys(calls), [])
+  const signalPath = recoverySignalPath(recoveryDir, 'w2:p1')
+  assert.ok(existsSync(signalPath))
+  const signal = JSON.parse(readFileSync(signalPath, 'utf8'))
+  assert.equal(signal.version, 1)
+  assert.equal(signal.paneId, 'w2:p1')
+  assert.equal(signal.kind, 'released')
+  assert.equal(signal.event, 'released_session')
+  assert.equal(signal.sessionId, 's1')
+  assert.equal(signal.model, 'm-model-1')
+  assert.equal(signal.cwd, '/repo')
+
   t.handleEvent(v2Event('admission_dismissed', 4, 's1'))
+  assert.equal(existsSync(signalPath), false)
   t.handleEvent(v2Event('released_session', 5, 's1'))
-  assert.deepEqual(sendKeys(calls), [
-    ['agent', 'send-keys', 'w2:p1', 'enter'],
-    ['agent', 'send-keys', 'w2:p1', 'enter'],
-  ])
+  assert.ok(existsSync(signalPath))
+  assert.deepEqual(sendKeys(calls), [])
   t.close()
+  assert.equal(existsSync(signalPath), false)
+})
+
+test('v2 expired and superseded events write distinct typed signals', async () => {
+  const cases = [
+    ['session_expired', 'expired'],
+    ['session_expired_error', 'expired'],
+    ['session_superseded', 'superseded'],
+    ['session_taken_over', 'superseded'],
+  ]
+  for (const [eventType, kind] of cases) {
+    assert.equal(recoveryKindForEvent(eventType), kind)
+    const recoveryDir = mkdtempSync(join(tmpdir(), 'fb-plugin-recovery-'))
+    const { calls, exec } = recorder()
+    const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true,
+      coalesceMs: 1, recovery: true, recoveryDir })
+    t.handleEvent(v2Event('session_started', 1, 's1', { cwd: '/repo', model: 'm-1' }))
+    t.handleEvent(v2Event(eventType, 2, 's1'))
+    const signalPath = recoverySignalPath(recoveryDir, 'w2:p1')
+    assert.ok(existsSync(signalPath), eventType)
+    const signal = JSON.parse(readFileSync(signalPath, 'utf8'))
+    assert.equal(signal.kind, kind, eventType)
+    assert.equal(signal.event, eventType, eventType)
+    assert.equal(signal.model, 'm-1', eventType)
+    assert.deepEqual(sendKeys(calls), [], eventType)
+    t.close()
+    assert.equal(existsSync(signalPath), false, eventType)
+  }
+})
+
+test('defaultRecoveryDir follows state-dir and explicit env overrides', () => {
+  assert.equal(defaultRecoveryDir({ HERDR_PLUGIN_STATE_DIR: '/state/x' }), '/state/x/recovery')
+  assert.equal(defaultRecoveryDir({
+    HERDR_PLUGIN_STATE_DIR: '/state/x',
+    FREEBUFF_LIFECYCLE_RECOVERY_DIR: '/custom/r',
+  }), '/custom/r')
+  assert.ok(defaultRecoveryDir({}).endsWith('/recovery'))
+})
+
+test('socket server forwards recoveryDir and writes a typed signal', async () => {
+  const recoveryDir = mkdtempSync(join(tmpdir(), 'fb-plugin-recovery-'))
+  const { calls, exec } = recorder()
+  await withServer({ exec, coalesceMs: 1, seqSeed: 0, recoveryDir }, async (socketPath) => {
+    const socket = connect(socketPath)
+    await new Promise((resolve, reject) => {
+      socket.once('error', reject)
+      socket.once('connect', resolve)
+    })
+    socket.write([
+      '{"type":"lifecycle_hello","version":1,"supported_versions":[1,2],"context":{"paneId":"wS:p1"},"pid":1,"cwd":"/repo"}',
+      JSON.stringify(v2Event('session_started', 1, 'sS', { cwd: '/repo', model: 'm-s' })),
+      JSON.stringify(v2Event('released_session', 2, 'sS')),
+    ].join('\n') + '\n')
+    const signalPath = recoverySignalPath(recoveryDir, 'wS:p1')
+    for (let i = 0; i < 80 && !existsSync(signalPath); i += 1) await sleep(5)
+    const signal = JSON.parse(readFileSync(signalPath, 'utf8'))
+    assert.equal(signal.kind, 'released')
+    assert.equal(signal.sessionId, 'sS')
+    assert.equal(signal.model, 'm-s')
+    assert.equal(signal.cwd, '/repo')
+    socket.end()
+    await sleep(20)
+    assert.equal(existsSync(signalPath), false)
+  })
+  assert.deepEqual(sendKeys(calls), [])
 })
 
 test('v2 hours_paywall sends enter then a second enter after recoveryDelayMs', async () => {
@@ -583,7 +665,7 @@ test('v2 clearing, dismissal, new snapshot and close cancel the pending second e
   assert.equal(sendKeys(calls).length, 1, 'close')
 })
 
-test('v2 non-key blockers send no keys but keep blocker tracking', async () => {
+test('v2 non-key blockers send no keys and keep blocker tracking', async () => {
   for (const type of [
     'session_taken_over',
     'session_expired',
@@ -609,7 +691,7 @@ test('v2 non-key blockers send no keys but keep blocker tracking', async () => {
     assert.equal(sendKeys(calls).length, 0, type)
     t.handleEvent(v2Event('admission_dismissed', 5, 's1'))
     t.handleEvent(v2Event('released_session', 6, 's1'))
-    assert.equal(sendKeys(calls).length, 1, type)
+    assert.equal(sendKeys(calls).length, 0, type)
     t.close()
   }
 })
@@ -633,7 +715,8 @@ test('v2 snapshot blocked states report coarse blocked and never trigger recover
 })
 
 test('v2 recovery defaults on with explicit opt-out', async () => {
-  // Default-on translator cases: released_session and hours_paywall send keys.
+  // Default-on translator cases: hours_paywall sends keys; released_session
+  // only writes a typed signal and injects no keys.
   for (const [name, options] of [
     ['env unset', { env: { PATH: '/bin' } }],
     ['env 1', { env: { FREEBUFF_LIFECYCLE_RECOVERY: '1', PATH: '/bin' } }],
@@ -647,7 +730,6 @@ test('v2 recovery defaults on with explicit opt-out', async () => {
     t.handleEvent(v2Event('hours_paywall', 4, 's1'))
     await sleep(30)
     assert.deepEqual(sendKeys(calls), [
-      ['agent', 'send-keys', 'w2:p1', 'enter'],
       ['agent', 'send-keys', 'w2:p1', 'enter'],
       ['agent', 'send-keys', 'w2:p1', 'enter'],
     ], name)
@@ -672,6 +754,8 @@ test('v2 recovery defaults on with explicit opt-out', async () => {
     t.close()
   }
   // Server env unset enables recovery by default; opt-outs disable it.
+  // The test client closes after writing, so hours_paywall sends its first
+  // Enter only; released_session never sends keys.
   for (const [name, options, expected] of [
     ['server env unset', { env: { PATH: '/bin' } }, 1],
     ['server env 0', { env: { FREEBUFF_LIFECYCLE_RECOVERY: '0', PATH: '/bin' } }, 0],
@@ -686,7 +770,8 @@ test('v2 recovery defaults on with explicit opt-out', async () => {
         '{"type":"lifecycle_hello","version":1,"supported_versions":[1,2],"context":{"paneId":"wD:p1"},"pid":1,"cwd":"/repo"}',
         JSON.stringify(v2Snapshot(1, 's1')),
         JSON.stringify(v2Event('released_session', 2, 's1')),
-        JSON.stringify(v2Event('hours_paywall', 3, 's1')),
+        JSON.stringify(v2Event('admission_dismissed', 3, 's1')),
+        JSON.stringify(v2Event('hours_paywall', 4, 's1')),
       ])
       await sleep(40)
     })
@@ -714,6 +799,9 @@ test('v2 recovery calls use argv arrays with scrubbed env and isolate failures',
     env: { LD_PRELOAD: '/musl.so', PATH: '/bin' }, recoveryDelayMs: 10 })
   t.handleEvent(v2Snapshot(1, 's1'))
   t.handleEvent(v2Event('released_session', 2, 's1'))
+  assert.equal(calls.filter(isSendKeys).length, 0)
+  t.handleEvent(v2Event('admission_dismissed', 3, 's1'))
+  t.handleEvent(v2Event('hours_paywall', 4, 's1'))
   const recoveryCalls = calls.filter(isSendKeys)
   assert.equal(recoveryCalls.length, 1)
   assert.ok(Array.isArray(recoveryCalls[0].args))
