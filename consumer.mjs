@@ -10,7 +10,7 @@
 
 import { execFile } from 'node:child_process'
 import { createServer as createNetServer } from 'node:net'
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -33,6 +33,47 @@ const ADMISSION_BLOCKER_TYPES = new Set([
   'admission_error',
   'session_expired_error',
 ])
+
+// Typed recovery signals consumed by the chat bridge. The bridge owns pane
+// rotation; this plugin only reports the structured cause. Keep this mapping
+// in sync with scripts/lib/session-recovery.ts in agent-human-chat-environment.
+const RECOVERY_KINDS = new Map([
+  ['released_session', 'released'],
+  ['session_expired', 'expired'],
+  ['session_expired_error', 'expired'],
+  ['session_superseded', 'superseded'],
+  ['session_taken_over', 'superseded'],
+])
+
+export function recoveryKindForEvent(type) {
+  return RECOVERY_KINDS.get(type) ?? null
+}
+
+export function recoverySignalPath(recoveryDir, paneId) {
+  const safe = String(paneId).replace(/[^A-Za-z0-9_-]/g, '_')
+  return join(recoveryDir, `${safe}.json`)
+}
+
+function writeRecoverySignal(recoveryDir, signal) {
+  try {
+    mkdirSync(recoveryDir, { recursive: true, mode: 0o700 })
+    const target = recoverySignalPath(recoveryDir, signal.paneId)
+    const temp = `${target}.${process.pid}.tmp`
+    writeFileSync(temp, `${JSON.stringify(signal)}\n`, { mode: 0o600 })
+    renameSync(temp, target)
+  } catch {
+    // Failure isolation: a signal write error must never stop the stream.
+  }
+}
+
+function clearRecoverySignal(recoveryDir, paneId) {
+  if (!recoveryDir) return
+  try {
+    rmSync(recoverySignalPath(recoveryDir, paneId), { force: true })
+  } catch {
+    // Failure isolation.
+  }
+}
 
 // herdr accepts only its coarse states. Contract revision 5+ blocked states
 // name their cause (`blocked_question`, `blocked_released_session`,
@@ -146,6 +187,9 @@ export function createTranslator(options) {
   const socketPath = options.socketPath
   const v2 = options.v2 === true || options.protocol === 'v2'
   const helloCwd = typeof options.cwd === 'string' ? options.cwd : undefined
+  const recoveryDir = typeof options.recoveryDir === 'string' && options.recoveryDir
+    ? options.recoveryDir
+    : null
   const childEnv = scrubEnv(options.env ?? process.env)
   const recoveryDelayMs = typeof options.recoveryDelayMs === 'number' &&
     Number.isFinite(options.recoveryDelayMs) && options.recoveryDelayMs >= 0
@@ -175,6 +219,8 @@ export function createTranslator(options) {
   let admissionBlocker = null
   let recoveryTimer = null
   let closed = false
+  let currentModel = null
+  let currentCwd = helloCwd ?? null
 
   const nextSeq = (eventSeq) => {
     const seq = Math.max(typeof eventSeq === 'number' ? eventSeq : 0, lastSeq + 1)
@@ -198,20 +244,36 @@ export function createTranslator(options) {
     recoveryTimer = null
   }
 
-  const clearAdmissionBlocker = () => {
+  const clearAdmissionBlocker = (removeSignal = false) => {
     admissionBlocker = null
     clearRecoveryTimer()
+    if (removeSignal) clearRecoverySignal(recoveryDir, paneId)
   }
 
-  const handleAdmissionFact = (type) => {
+  const writeBlockerSignal = (type, eventSeq) => {
+    const kind = recoveryKindForEvent(type)
+    if (!kind || !recoveryDir) return
+    writeRecoverySignal(recoveryDir, {
+      version: 1,
+      paneId,
+      kind,
+      event: type,
+      sessionId: streamSessionId,
+      model: currentModel,
+      cwd: currentCwd,
+      seq: typeof eventSeq === 'number' ? eventSeq : 0,
+      updatedAt: new Date().toISOString(),
+    })
+  }
+
+  const handleAdmissionFact = (type, eventSeq) => {
     if (ADMISSION_BLOCKER_TYPES.has(type)) {
       // Trigger recovery only on a new blocker episode.
       if (admissionBlocker !== null) return
       admissionBlocker = type
+      writeBlockerSignal(type, eventSeq)
       if (!recoveryEnabled) return
-      if (type === 'released_session') {
-        sendEnter()
-      } else if (type === 'hours_paywall') {
+      if (type === 'hours_paywall') {
         // First Enter opens the model picker; the second accepts the
         // low-cost fallback only while the same paywall blocker is active.
         sendEnter()
@@ -223,17 +285,23 @@ export function createTranslator(options) {
         }, recoveryDelayMs)
         recoveryTimer.unref?.()
       }
-      // Every other blocker type tracks the blocker with no key injection.
+      // released/expired/superseded blockers are owned by the bridge through
+      // the typed signal only, so no Enter races the bridge rotation. Deploy
+      // the bridge before or together with this plugin.
       return
     }
     switch (type) {
       case 'admission_dismissed':
+        clearAdmissionBlocker(true)
+        return
       case 'session_ready':
       case 'prompt_accepted':
       case 'prompt_queued':
       case 'turn_started':
       case 'turn_resumed':
-        clearAdmissionBlocker()
+        // Retain the signal file: a stream/session transition can end before
+        // the bridge polls, and the file is the durable recovery evidence.
+        clearAdmissionBlocker(false)
         return
       default:
         return
@@ -331,6 +399,12 @@ export function createTranslator(options) {
       completedTurns.clear()
       // A fresh snapshot replaces the blocker and any pending recovery.
       clearAdmissionBlocker()
+      if (typeof event.model === 'string' && event.model.length > 0) {
+        currentModel = event.model
+      }
+      if (typeof event.cwd === 'string' && event.cwd.length > 0) {
+        currentCwd = event.cwd
+      }
       if (!sessionActive) {
         sessionActive = true
         // Optional snapshot model: only a non-empty string is used; any
@@ -362,6 +436,12 @@ export function createTranslator(options) {
         clearAdmissionBlocker()
         completedTurns.clear()
         sessionActive = true
+        if (typeof event.model === 'string' && event.model.length > 0) {
+          currentModel = event.model
+        }
+        if (typeof event.cwd === 'string' && event.cwd.length > 0) {
+          currentCwd = event.cwd
+        }
         reportSession(event.sessionId, event.cwd, event.model, event.seq)
         break
       case 'session_ready':
@@ -394,7 +474,7 @@ export function createTranslator(options) {
       case 'admission_dismissed':
         // Accepted from the contract, but herdr has no report for them;
         // core-emitted state_changed carries the blocked/idle state.
-        handleAdmissionFact(event.type)
+        handleAdmissionFact(event.type, event.seq)
         break
       case 'prompt_accepted':
       case 'turn_started':
@@ -492,6 +572,7 @@ export function createConsumerServer(options = {}) {
             cwd: parsed.cwd,
             recovery: options.recovery,
             recoveryDelayMs: options.recoveryDelayMs,
+            recoveryDir: options.recoveryDir,
           })
           continue
         }
@@ -512,11 +593,24 @@ export function defaultSocketPath(env = process.env) {
   return join(dirname(fileURLToPath(import.meta.url)), 'lifecycle.sock')
 }
 
+export function defaultRecoveryDir(env = process.env) {
+  // Same precedence as resolveRecoveryDir in the chat bridge.
+  if (env.CHAT_BRIDGE_RECOVERY_DIR) return env.CHAT_BRIDGE_RECOVERY_DIR
+  if (env.FREEBUFF_LIFECYCLE_RECOVERY_DIR) return env.FREEBUFF_LIFECYCLE_RECOVERY_DIR
+  const stateDir = env.HERDR_PLUGIN_STATE_DIR
+  if (stateDir) return join(stateDir, 'recovery')
+  // Same default as the chat bridge, and writable under a Nix store path.
+  const stateHome = env.XDG_STATE_HOME
+    || (env.HOME ? join(env.HOME, '.local', 'state') : null)
+  if (stateHome) return join(stateHome, 'herdr', 'plugins', 'mbanucu.freebuff-lifecycle', 'recovery')
+  return join(dirname(fileURLToPath(import.meta.url)), 'recovery')
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const socketPath = process.argv[2] ?? defaultSocketPath()
   mkdirSync(dirname(socketPath), { recursive: true })
   rmSync(socketPath, { force: true })
-  const server = createConsumerServer({ socketPath })
+  const server = createConsumerServer({ socketPath, recoveryDir: defaultRecoveryDir() })
   server.listen(socketPath, () => {
     console.log(`freebuff-lifecycle consumer listening on ${socketPath}`)
     console.log('connect with a hello line: {"type":"lifecycle_hello","version":1,"context":{"paneId":"<pane id>"},"pid":<pid>,"cwd":"<cwd>"}')

@@ -27,11 +27,13 @@ stdenvNoCC.mkDerivation {
     cat > $out/run-consumer.sh <<EOF
     #!/bin/sh
     export FREEBUFF_LIFECYCLE_BIN="\''${FREEBUFF_LIFECYCLE_BIN:-${lib.getExe freebuffLifecycle}}"
+    export FREEBUFF_LIFECYCLE_RECOVERY_DIR="\''${FREEBUFF_LIFECYCLE_RECOVERY_DIR:-\''${XDG_STATE_HOME:-\$HOME/.local/state}/herdr/plugins/mbanucu.freebuff-lifecycle/recovery}"
     exec ${lib.getExe nodejs} "\$(dirname "\$0")/consumer.mjs" "\$@"
     EOF
     cat > $out/run-actions.sh <<EOF
     #!/bin/sh
     export FREEBUFF_LIFECYCLE_BIN="\''${FREEBUFF_LIFECYCLE_BIN:-${lib.getExe freebuffLifecycle}}"
+    export FREEBUFF_LIFECYCLE_RECOVERY_DIR="\''${FREEBUFF_LIFECYCLE_RECOVERY_DIR:-\''${XDG_STATE_HOME:-\$HOME/.local/state}/herdr/plugins/mbanucu.freebuff-lifecycle/recovery}"
     exec ${lib.getExe nodejs} "\$(dirname "\$0")/actions.mjs" "\$@"
     EOF
     chmod +x $out/run-consumer.sh $out/run-actions.sh
