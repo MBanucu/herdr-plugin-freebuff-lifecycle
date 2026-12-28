@@ -273,12 +273,7 @@ export function createTranslator(options) {
       admissionBlocker = type
       writeBlockerSignal(type, eventSeq)
       if (!recoveryEnabled) return
-      if (type === 'released_session') {
-        // Keep the pre-signal Enter retry so this plugin still recovers
-        // released sessions if it is merged or deployed before the bridge.
-        // A bridge that sees the signal rotates to a fresh pane anyway.
-        sendEnter()
-      } else if (type === 'hours_paywall') {
+      if (type === 'hours_paywall') {
         // First Enter opens the model picker; the second accepts the
         // low-cost fallback only while the same paywall blocker is active.
         sendEnter()
@@ -290,8 +285,9 @@ export function createTranslator(options) {
         }, recoveryDelayMs)
         recoveryTimer.unref?.()
       }
-      // released/expired/superseded blockers are reported to the bridge as
-      // typed signals; only released keeps a fallback Enter retry.
+      // released/expired/superseded blockers are owned by the bridge through
+      // the typed signal only, so no Enter races the bridge rotation. Deploy
+      // the bridge before or together with this plugin.
       return
     }
     switch (type) {
@@ -598,6 +594,8 @@ export function defaultSocketPath(env = process.env) {
 }
 
 export function defaultRecoveryDir(env = process.env) {
+  // Same precedence as resolveRecoveryDir in the chat bridge.
+  if (env.CHAT_BRIDGE_RECOVERY_DIR) return env.CHAT_BRIDGE_RECOVERY_DIR
   if (env.FREEBUFF_LIFECYCLE_RECOVERY_DIR) return env.FREEBUFF_LIFECYCLE_RECOVERY_DIR
   const stateDir = env.HERDR_PLUGIN_STATE_DIR
   if (stateDir) return join(stateDir, 'recovery')

@@ -158,9 +158,10 @@ otherwise `process.env`).
 
 **Typed recovery signals (v2, contract version 1):** when a recovery signal
 directory is configured, the translator writes one JSON file per pane for the
-three bridge-owned recovery kinds. The default directory is shared with the
-bridge: `$FREEBUFF_LIFECYCLE_RECOVERY_DIR`, else
-`$HERDR_PLUGIN_STATE_DIR/recovery`, else
+three bridge-owned recovery kinds. Both sides resolve the directory with the
+same precedence: `CHAT_BRIDGE_RECOVERY_DIR`, else
+`FREEBUFF_LIFECYCLE_RECOVERY_DIR`, else `$HERDR_PLUGIN_STATE_DIR/recovery`,
+else
 `${XDG_STATE_HOME:-$HOME/.local/state}/herdr/plugins/mbanucu.freebuff-lifecycle/recovery`.
 The Nix wrappers (`nix/plugin.nix`) export that same `XDG_STATE_HOME`-based
 fallback, so a packaged plugin never tries to write beside the read-only store
@@ -186,11 +187,13 @@ wins over the environment.
   file itself after a successful recovery only if the signal is unchanged (same
   pane, kind, seq and timestamp), so a newer replacement signal survives.
   Signal write/remove errors are isolated and never break event translation.
-- `released_session` keeps its one fallback `agent send-keys <pane> enter` so
-  the plugin alone never leaves a released session without any recovery; the
-  other blocker kinds send no keys. Deploy the bridge before or together with
-  this plugin so a released pane gets the typed recovery handover; with the old
-  bridge the signal file is ignored and only the fallback Enter acts.
+- `released_session`, `session_expired*`, and `session_superseded`/`session_taken_over`
+  send no keys: the bridge owns their recovery through the typed signal, so no
+  plugin Enter can race the bridge rotation. `hours_paywall` keeps its two-step
+  Enter key recovery (first opens the model picker, second accepts the fallback
+  while the same blocker is active). Deploy the bridge before or together with
+  this plugin; if the plugin is deployed first, released sessions have no
+  recovery until the bridge is active.
 
 The reference contract is Freebuff commit
 `1f6d8997ba6094fbba27d841685ad73e3740c254` on `variant/freebuff-lifecycle`
