@@ -157,10 +157,15 @@ reads the variable from its environment (`options.env` when provided,
 otherwise `process.env`).
 
 **Typed recovery signals (v2, contract version 1):** when a recovery signal
-directory is configured (`recoveryDir` on the translator/server,
-`FREEBUFF_LIFECYCLE_RECOVERY_DIR`, or `<HERDR_PLUGIN_STATE_DIR>/recovery`,
-falling back to `recovery/` next to `consumer.mjs`), the translator writes one
-JSON file per pane for the three bridge-owned recovery kinds:
+directory is configured, the translator writes one JSON file per pane for the
+three bridge-owned recovery kinds. The default directory is shared with the
+bridge: `$FREEBUFF_LIFECYCLE_RECOVERY_DIR`, else
+`$HERDR_PLUGIN_STATE_DIR/recovery`, else
+`${XDG_STATE_HOME:-$HOME/.local/state}/herdr/plugins/mbanucu.freebuff-lifecycle/recovery`.
+The Nix wrappers (`nix/plugin.nix`) export that same `XDG_STATE_HOME`-based
+fallback, so a packaged plugin never tries to write beside the read-only store
+copy of `consumer.mjs`. Explicit `recoveryDir` on the translator/server options
+wins over the environment.
 
 - `<recoveryDir>/<safe pane id>.json`, where every character outside
   `[A-Za-z0-9_-]` in the pane id is replaced by `_` (for example `wK:p20` →
@@ -174,10 +179,18 @@ JSON file per pane for the three bridge-owned recovery kinds:
   `session_taken_over` → `superseded`. Other blockers, including
   `hours_paywall`, write no signal.
 - The file is written atomically (temp file + rename, mode 0600) on a new
-  blocker episode and removed by `admission_dismissed`, clearing non-blocker
-  facts, `session_started`, `session_ended`, a fresh accepted snapshot, and
-  `close()`. Signal write/remove errors are isolated and never break event
-  translation.
+  blocker episode. Only an explicit `admission_dismissed` fact removes the
+  signal file; stream close, `session_started`, `session_ended`, non-blocker
+  facts and ordinary snapshots leave the signal in place so the bridge can
+  observe it even when the lifecycle stream closes first. The bridge removes the
+  file itself after a successful recovery only if the signal is unchanged (same
+  pane, kind, seq and timestamp), so a newer replacement signal survives.
+  Signal write/remove errors are isolated and never break event translation.
+- `released_session` keeps its one fallback `agent send-keys <pane> enter` so
+  the plugin alone never leaves a released session without any recovery; the
+  other blocker kinds send no keys. Deploy the bridge before or together with
+  this plugin so a released pane gets the typed recovery handover; with the old
+  bridge the signal file is ignored and only the fallback Enter acts.
 
 The reference contract is Freebuff commit
 `1f6d8997ba6094fbba27d841685ad73e3740c254` on `variant/freebuff-lifecycle`

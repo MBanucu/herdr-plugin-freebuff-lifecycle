@@ -36,7 +36,7 @@ const ADMISSION_BLOCKER_TYPES = new Set([
 
 // Typed recovery signals consumed by the chat bridge. The bridge owns pane
 // rotation; this plugin only reports the structured cause. Keep this mapping
-// in sync with scripts/lib/freebuff-recovery.ts in agent-human-chat-environment.
+// in sync with scripts/lib/session-recovery.ts in agent-human-chat-environment.
 const RECOVERY_KINDS = new Map([
   ['released_session', 'released'],
   ['session_expired', 'expired'],
@@ -244,10 +244,10 @@ export function createTranslator(options) {
     recoveryTimer = null
   }
 
-  const clearAdmissionBlocker = () => {
+  const clearAdmissionBlocker = (removeSignal = false) => {
     admissionBlocker = null
     clearRecoveryTimer()
-    clearRecoverySignal(recoveryDir, paneId)
+    if (removeSignal) clearRecoverySignal(recoveryDir, paneId)
   }
 
   const writeBlockerSignal = (type, eventSeq) => {
@@ -273,7 +273,12 @@ export function createTranslator(options) {
       admissionBlocker = type
       writeBlockerSignal(type, eventSeq)
       if (!recoveryEnabled) return
-      if (type === 'hours_paywall') {
+      if (type === 'released_session') {
+        // Keep the pre-signal Enter retry so this plugin still recovers
+        // released sessions if it is merged or deployed before the bridge.
+        // A bridge that sees the signal rotates to a fresh pane anyway.
+        sendEnter()
+      } else if (type === 'hours_paywall') {
         // First Enter opens the model picker; the second accepts the
         // low-cost fallback only while the same paywall blocker is active.
         sendEnter()
@@ -286,17 +291,21 @@ export function createTranslator(options) {
         recoveryTimer.unref?.()
       }
       // released/expired/superseded blockers are reported to the bridge as
-      // typed signals; this consumer injects no keys for them.
+      // typed signals; only released keeps a fallback Enter retry.
       return
     }
     switch (type) {
       case 'admission_dismissed':
+        clearAdmissionBlocker(true)
+        return
       case 'session_ready':
       case 'prompt_accepted':
       case 'prompt_queued':
       case 'turn_started':
       case 'turn_resumed':
-        clearAdmissionBlocker()
+        // Retain the signal file: a stream/session transition can end before
+        // the bridge polls, and the file is the durable recovery evidence.
+        clearAdmissionBlocker(false)
         return
       default:
         return
@@ -511,7 +520,6 @@ export function createTranslator(options) {
     closed = true
     clearRecoveryTimer()
     admissionBlocker = null
-    clearRecoverySignal(recoveryDir, paneId)
     if (stateTimer !== null) clearTimeout(stateTimer)
     stateTimer = null
     pendingState = null
@@ -593,6 +601,10 @@ export function defaultRecoveryDir(env = process.env) {
   if (env.FREEBUFF_LIFECYCLE_RECOVERY_DIR) return env.FREEBUFF_LIFECYCLE_RECOVERY_DIR
   const stateDir = env.HERDR_PLUGIN_STATE_DIR
   if (stateDir) return join(stateDir, 'recovery')
+  // Same default as the chat bridge, and writable under a Nix store path.
+  const stateHome = env.XDG_STATE_HOME
+    || (env.HOME ? join(env.HOME, '.local', 'state') : null)
+  if (stateHome) return join(stateHome, 'herdr', 'plugins', 'mbanucu.freebuff-lifecycle', 'recovery')
   return join(dirname(fileURLToPath(import.meta.url)), 'recovery')
 }
 
