@@ -213,11 +213,11 @@ const fixture = JSON.parse(readFileSync(new URL('./fixtures/lifecycle-v2.golden.
 
 test('v2 golden fixture matches contract revision and checksum', () => {
   assert.equal(fixture.schema_version, 2)
-  assert.ok(fixture.fixture_revision >= 6)
+  assert.ok(fixture.fixture_revision >= 7)
   const { checksum, ...body } = fixture
   const digest = createHash('sha256').update(JSON.stringify(body)).digest('hex')
   assert.equal(checksum, `sha256:${digest}`)
-  assert.equal(checksum, 'sha256:ddb072ad11d16db1c3cf2dd8192355680347ec85c3b883f3cc7b6dc6456021df')
+  assert.equal(checksum, 'sha256:a72941d090b748aac7cd9751533f4d594bd0cb5ef6416a530dae865c2d053740')
 })
 
 test('every v2 golden sequence replays to monotonic herdr reports with duplicate suppression', () => {
@@ -740,6 +740,44 @@ test('v2 non-key blockers send no keys and keep blocker tracking', async () => {
     assert.equal(sendKeys(calls).length, 0, type)
     t.close()
   }
+})
+
+test('v2 purchase_in_use reports blocked, injects no keys or signals', async () => {
+  const recoveryDir = mkdtempSync(join(tmpdir(), 'fb-plugin-recovery-'))
+  const { calls, exec } = recorder()
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true,
+    coalesceMs: 1, recovery: true, recoveryDir })
+  t.handleEvent(v2Snapshot(1, 's1'))
+  t.handleEvent(v2Event('purchase_in_use', 2, 's1'))
+  t.handleEvent(v2Event('state_changed', 3, 's1', { state: 'blocked_purchase_in_use' }))
+  await sleep(20)
+  assert.deepEqual(sendKeys(calls), [])
+  const states = calls.filter((c) => c.args[1] === 'report-agent')
+    .map((c) => c.args[c.args.indexOf('--state') + 1])
+  assert.ok(states.includes('blocked'))
+  assert.equal(existsSync(recoverySignalPath(recoveryDir, 'w2:p1')), false)
+  // admission_dismissed clears the tracked blocker.
+  t.handleEvent(v2Event('admission_dismissed', 4, 's1'))
+  t.handleEvent(v2Event('purchase_in_use', 5, 's1'))
+  await sleep(20)
+  assert.deepEqual(sendKeys(calls), [])
+  assert.equal(existsSync(recoverySignalPath(recoveryDir, 'w2:p1')), false)
+  t.close()
+})
+
+test('v2 snapshot with blocked_purchase_in_use reports blocked', async () => {
+  const { calls, exec } = recorder()
+  const t = createTranslator({ paneId: 'w2:p1', exec, seqSeed: 0, v2: true,
+    coalesceMs: 1, recovery: true, recoveryDelayMs: 10 })
+  t.handleEvent(v2Snapshot(1, 's1', 'blocked_purchase_in_use'))
+  await sleep(20)
+  const reports = calls.filter((c) => c.args[1] === 'report-agent')
+  assert.ok(reports.length > 0)
+  for (const c of reports) {
+    assert.equal(c.args[c.args.indexOf('--state') + 1], 'blocked')
+  }
+  assert.equal(sendKeys(calls).length, 0)
+  t.close()
 })
 
 test('v2 snapshot blocked states report coarse blocked and never trigger recovery', async () => {
