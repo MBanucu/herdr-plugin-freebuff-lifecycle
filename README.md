@@ -197,7 +197,7 @@ wins over the environment.
   recovery until the bridge is active.
 
 The reference contract is Freebuff commit
-`a19a89b100ffe878889076cf5cc35c46d5e90306` on `feat/lifecycle-purchase-in-use`
+`6060efc0e` on `main`
 (`docs/lifecycle-events-v2.md`, golden fixture revision 7). The golden
 fixture is copied byte-for-byte into
 `test/fixtures/lifecycle-v2.golden.json`; its checksum is
