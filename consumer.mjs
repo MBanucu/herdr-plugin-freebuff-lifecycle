@@ -15,7 +15,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const COARSE_STATES = ['idle', 'working', 'blocked']
-// Every v2 admission blocker event type (contract revision 6, plus the
+// Every v2 admission blocker event type (contract revision 7, plus the
 // legacy session_expired_error name from older core streams).
 const ADMISSION_BLOCKER_TYPES = new Set([
   'released_session',
@@ -32,6 +32,7 @@ const ADMISSION_BLOCKER_TYPES = new Set([
   'admission_failed',
   'admission_error',
   'session_expired_error',
+  'purchase_in_use',
 ])
 
 // Typed recovery signals consumed by the chat bridge. The bridge owns pane
@@ -471,6 +472,7 @@ export function createTranslator(options) {
       case 'admission_failed':
       case 'admission_error':
       case 'session_expired_error':
+      case 'purchase_in_use':
       case 'admission_dismissed':
         // Accepted from the contract, but herdr has no report for them;
         // core-emitted state_changed carries the blocked/idle state.

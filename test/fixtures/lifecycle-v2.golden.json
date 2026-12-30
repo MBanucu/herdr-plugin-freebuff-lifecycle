@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "fixture_revision": 6,
+  "fixture_revision": 7,
   "invariants": [
     "schema_version is 2 on every event",
     "seq starts at 1 and increases by exactly 1",
@@ -1109,7 +1109,81 @@
         "sessionId": "s-golden",
         "state": "idle"
       }
+    },
+    "purchase_in_use": {
+      "description": "The takeover prompt is shown (takeover_prompt status): purchase_in_use emits, state becomes blocked_purchase_in_use, then admission_dismissed clears the blocker back to idle.",
+      "events": [
+        {
+          "schema_version": 2,
+          "seq": 1,
+          "ts": 1766400000000,
+          "sessionId": "s-golden",
+          "type": "session_started",
+          "cwd": "/repo"
+        },
+        {
+          "schema_version": 2,
+          "seq": 2,
+          "ts": 1766400000100,
+          "sessionId": "s-golden",
+          "type": "session_ready"
+        },
+        {
+          "schema_version": 2,
+          "seq": 3,
+          "ts": 1766400000200,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 4,
+          "ts": 1766400000300,
+          "sessionId": "s-golden",
+          "type": "purchase_in_use"
+        },
+        {
+          "schema_version": 2,
+          "seq": 5,
+          "ts": 1766400000400,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "blocked_purchase_in_use"
+        },
+        {
+          "schema_version": 2,
+          "seq": 6,
+          "ts": 1766400000500,
+          "sessionId": "s-golden",
+          "type": "admission_dismissed"
+        },
+        {
+          "schema_version": 2,
+          "seq": 7,
+          "ts": 1766400000600,
+          "sessionId": "s-golden",
+          "type": "state_changed",
+          "state": "idle"
+        },
+        {
+          "schema_version": 2,
+          "seq": 8,
+          "ts": 1766400000700,
+          "sessionId": "s-golden",
+          "type": "session_ended",
+          "reason": "unmount"
+        }
+      ],
+      "expected_final_state": "idle",
+      "final_snapshot": {
+        "type": "lifecycle_snapshot",
+        "schema_version": 2,
+        "seq": 8,
+        "sessionId": "s-golden",
+        "state": "idle"
+      }
     }
   },
-  "checksum": "sha256:ddb072ad11d16db1c3cf2dd8192355680347ec85c3b883f3cc7b6dc6456021df"
+  "checksum": "sha256:a72941d090b748aac7cd9751533f4d594bd0cb5ef6416a530dae865c2d053740"
 }

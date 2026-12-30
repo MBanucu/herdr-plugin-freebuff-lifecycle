@@ -131,6 +131,7 @@ and by stream close.
 | `session_expired`, `session_superseded` | blocker + typed signal | No keys: write an `expired` / `superseded` signal file |
 | `waiting_room_required`, `session_model_mismatch`, `waiting_room_queued`, `admission_timeout`, `admission_server_error`, `admission_refused`, `admission_failed`, `admission_error` | blocker | No keys; the core `state_changed` report already shows blocked |
 | `session_expired_error` (legacy core) | blocker + typed signal | No keys; writes an `expired` signal file |
+| `purchase_in_use` | blocker | No keys; no typed signal; maps to `blocked` via core-emitted `state_changed: blocked_purchase_in_use` (takeover prompt; user chooses Enter/Esc) |
 | `admission_dismissed` | clears the blocker | Cancels the pending second Enter and removes the signal file |
 
 For `hours_paywall`, Freebuff's model picker starts on its low-cost fallback
@@ -178,7 +179,7 @@ wins over the environment.
 - Event mapping: `released_session` → `released`; `session_expired` and
   `session_expired_error` → `expired`; `session_superseded` and
   `session_taken_over` → `superseded`. Other blockers, including
-  `hours_paywall`, write no signal.
+  `hours_paywall` and `purchase_in_use`, write no signal.
 - The file is written atomically (temp file + rename, mode 0600) on a new
   blocker episode. Only an explicit `admission_dismissed` fact removes the
   signal file; stream close, `session_started`, `session_ended`, non-blocker
@@ -196,11 +197,11 @@ wins over the environment.
   recovery until the bridge is active.
 
 The reference contract is Freebuff commit
-`1f6d8997ba6094fbba27d841685ad73e3740c254` on `variant/freebuff-lifecycle`
-(`docs/lifecycle-events-v2.md`, golden fixture revision 4). The golden
+`a19a89b100ffe878889076cf5cc35c46d5e90306` on `feat/lifecycle-purchase-in-use`
+(`docs/lifecycle-events-v2.md`, golden fixture revision 7). The golden
 fixture is copied byte-for-byte into
 `test/fixtures/lifecycle-v2.golden.json`; its checksum is
-`sha256:e872dfd17b0510dc3bea74dad1dc55a8741fc17e61a43f6e9a7b2808977b80ae`.
+`sha256:a72941d090b748aac7cd9751533f4d594bd0cb5ef6416a530dae865c2d053740`.
 
 A stream whose first line is not a valid `lifecycle_hello` with a pane id
 is dropped. The herdr binary comes from the consumer's own
@@ -325,7 +326,7 @@ validation (including `--model`/`--cwd` forwarding and the lifecycle env
 wrapper), herdr failure isolation, two concurrent streams mapped by hello
 pane with malformed lines ignored and disconnect release, invalid-hello
 rejection, and a fake herdr executable recording argv and environment. They
-also verify the copied v2 golden fixture (`schema_version` 2, revision >= 6,
+also verify the copied v2 golden fixture (`schema_version` 2, revision >= 7,
 checksum), replay every fixture sequence through the v2 translator with
 monotonic reported `--seq`, valid `--state` values, duplicate
 `turn_completed` suppression and a final release, cover the v2 snapshot
